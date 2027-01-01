@@ -1,0 +1,11 @@
+# Needs traces/fetch-alibaba-2023.sh, then:
+#   migpack-sim trace alibaba-2023 -gpu-memory 32 -o traces/alibaba-2023-32gb.csv traces/alibaba-2023/openb_pod_list_default.csv
+# Jobs over a day are dropped: a few run for months and make the trace non-stationary.
+# What remains offers a load of 0.229 on 8 H100s; timeScale 0.327 / 0.254 / 0.208 makes it 0.7 / 0.9 / 1.1.
+base:
+  cluster: [{model: h100, count: 8}]
+  workload: {file: ../../traces/alibaba-2023-32gb.csv, maxDuration: 86400}
+  costs: {create: 5, destroy: 2}
+sweep:
+  placement: [firstfit, bestfit, minfrag, maxreach]
+  workload.timeScale: [0.327, 0.254, 0.208]

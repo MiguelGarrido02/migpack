@@ -12,8 +12,7 @@ without duplicating it.
 
 ## Decision
 
-All runtime code is Go. Python is allowed only under `analysis/`, for plots over results that
-Go code has already written.
+All code is Go, reports included.
 
 ## Consequences
 
@@ -21,6 +20,5 @@ Go code has already written.
   libraries the NVIDIA DRA driver, Kueue and KAI Scheduler use.
 - The probe uses go-nvml and its mocks, so it is tested without a GPU.
 - The geometry model can be shared with gpu-sim, which is also Go.
-- Plotting stays in Python, where the tools are better, without any result depending on it.
 - Rejected: Python for the simulator (a second implementation of the planner, and slower
   sweeps); Rust (sound, but every system migpack integrates with is Go).
