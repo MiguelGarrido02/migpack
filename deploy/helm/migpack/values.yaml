@@ -1,0 +1,24 @@
+image:
+  repository: ghcr.io/miguelgarrido02/migpack-controller
+  tag: ""  # the chart's appVersion
+  pullPolicy: IfNotPresent
+
+# Flags of migpack-controller; see `migpack-controller -h`.
+driver: gpu.nvidia.com
+deviceClass: mig.nvidia.com
+placement: bestfit
+defragAfter: 30m  # 0 disables L3
+cooldown: 1m
+maxMoves: 2
+restart: 1m
+evict: false
+extraArgs: []
+
+# Gate every pod annotated with migpack.io/memory, so that migpack places it.
+gatePolicy: true
+
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 256Mi}
+nodeSelector: {}
+tolerations: []
