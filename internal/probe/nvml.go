@@ -261,8 +261,8 @@ func cycle(dev nvml.Device, t Target, it int, info *nvml.GpuInstanceProfileInfo,
 	}
 	defer func() {
 		t0 := time.Now()
-		if ret := gi.Destroy(); ret != nvml.SUCCESS && s.Err == "" {
-			s.Err = "destroy GPU instance: " + ret.Error()
+		if ret := gi.Destroy(); ret != nvml.SUCCESS {
+			s.Err = strings.TrimPrefix(s.Err+"; destroy GPU instance: "+ret.Error(), "; ")
 		}
 		s.DestroyGI = ms(t0)
 	}()

@@ -155,3 +155,35 @@ func TestReconfigDestroysWhatItCreatedOnFailure(t *testing.T) {
 		t.Fatalf("%+v, %d left", steps, len(d.GpuInstances))
 	}
 }
+
+// NVML will not destroy a GPU instance that still has a compute instance; the step says both
+// were left behind.
+func TestReconfigReportsWhatItLeaves(t *testing.T) {
+	s, d := a100(t, true)
+	orig := d.CreateGpuInstanceWithPlacementFunc
+	d.CreateGpuInstanceWithPlacementFunc = func(info *nvml.GpuInstanceProfileInfo, pl *nvml.GpuInstancePlacement) (nvml.GpuInstance, nvml.Return) {
+		gi, ret := orig(info, pl)
+		g := gi.(*server.GpuInstance)
+		create, destroy := g.CreateComputeInstanceFunc, g.DestroyFunc
+		g.CreateComputeInstanceFunc = func(info *nvml.ComputeInstanceProfileInfo) (nvml.ComputeInstance, nvml.Return) {
+			ci, ret := create(info)
+			ci.(*server.ComputeInstance).DestroyFunc = func() nvml.Return { return nvml.ERROR_UNKNOWN }
+			return ci, ret
+		}
+		g.DestroyFunc = func() nvml.Return {
+			if len(g.ComputeInstances) > 0 {
+				return nvml.ERROR_IN_USE
+			}
+			return destroy()
+		}
+		return gi, ret
+	}
+	var steps []Step
+	targets, _ := ParseTargets("2g.10gb@2")
+	if err := Reconfig(context.Background(), s, 0, targets, 1, noName, func(st Step) { steps = append(steps, st) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 1 || !strings.Contains(steps[0].Err, "destroy compute instance") || !strings.Contains(steps[0].Err, "destroy GPU instance") {
+		t.Fatalf("%+v", steps)
+	}
+}
