@@ -38,7 +38,8 @@ jobs:
           curl -fsSLo kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
           sudo install kind /usr/local/bin/kind
       - name: simulated cluster
-        run: CLUSTER_NAME=migpack gpu-sim/hack/setup-cluster.sh gpu-sim/topologies/h100-mig.yaml
+        working-directory: gpu-sim
+        run: CLUSTER_NAME=migpack hack/setup-cluster.sh topologies/h100-mig.yaml
       - name: e2e tests
         run: go test -tags e2e -count=1 -timeout 20m -v -run E2E ./internal/controller
       - name: chart
