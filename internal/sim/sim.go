@@ -579,6 +579,9 @@ func (e *engine) requeue(ji int) {
 
 func (e *engine) start(ji int, p planner.Placement) {
 	j := &e.jobs[ji]
+	if j.in != nil || j.complete {
+		panic(fmt.Sprintf("sim: job %s started twice", j.ID))
+	}
 	j.waited += e.now - j.queuedAt
 	e.place(ji, p)
 	e.push(event{t: e.now + e.cfg.Costs.Create + j.startup, kind: ready, job: ji, version: j.version})
