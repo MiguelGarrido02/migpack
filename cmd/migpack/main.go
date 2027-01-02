@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"time"
@@ -65,7 +66,7 @@ func run(args []string) error {
 		if _, err := planner.ParseClass(*class); err != nil {
 			return err
 		}
-		if !(*memory > 0) || fs.NArg() == 0 {
+		if !(*memory > 0) || math.IsInf(*memory, 0) || fs.NArg() == 0 {
 			return errors.New(usage)
 		}
 		client, namespace, err := connect(*kubeconfig, *ns)
@@ -114,12 +115,12 @@ func connect(kubeconfig, ns string) (kubernetes.Interface, string, error) {
 	return client, namespace, err
 }
 
-// submit runs the command as a Job whose pod claims one MIG instance through migpack. A pod
-// that migpack evicts to make room does not count as a failure.
+// submit runs the command as a Job whose pod claims one MIG instance through migpack, from a
+// template per device class. A pod that migpack evicts to make room does not count as a failure.
 func submit(client kubernetes.Interface, ns, name, deviceClass string, labels, ann map[string]string, tolerate []corev1.Toleration, command []string) error {
 	ctx := context.Background()
 	tmpl := &resourceapi.ResourceClaimTemplate{
-		ObjectMeta: metav1.ObjectMeta{Name: "migpack", Namespace: ns},
+		ObjectMeta: metav1.ObjectMeta{Name: "migpack-" + deviceClass, Namespace: ns},
 		Spec: resourceapi.ResourceClaimTemplateSpec{Spec: resourceapi.ResourceClaimSpec{Devices: resourceapi.DeviceClaim{
 			Requests: []resourceapi.DeviceRequest{{Name: "gpu", Exactly: &resourceapi.ExactDeviceRequest{DeviceClassName: deviceClass}}},
 		}}},
@@ -141,7 +142,7 @@ func submit(client kubernetes.Interface, ns, name, deviceClass string, labels, a
 					RestartPolicy:   corev1.RestartPolicyNever,
 					Tolerations:     tolerate,
 					SchedulingGates: []corev1.PodSchedulingGate{{Name: controller.Gate}},
-					ResourceClaims:  []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: ptr.To("migpack")}},
+					ResourceClaims:  []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: ptr.To(tmpl.Name)}},
 					Containers: []corev1.Container{{
 						Name: "job", Image: command[0], Args: command[1:],
 						Resources: corev1.ResourceRequirements{Claims: []corev1.ResourceClaim{{Name: "gpu"}}},
