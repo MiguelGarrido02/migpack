@@ -16,6 +16,8 @@ extraArgs: []
 
 # Gate every pod annotated with migpack.io/memory, so that migpack places it.
 gatePolicy: true
+# Let no one but migpack allocate claims of deviceClass; see templates/allocation-policy.yaml.
+allocationPolicy: true
 
 resources:
   requests: {cpu: 50m, memory: 64Mi}

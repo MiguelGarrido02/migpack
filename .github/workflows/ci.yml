@@ -51,6 +51,22 @@ jobs:
           kubectl create namespace smoke
           go run ./cmd/migpack submit -n smoke -name smoke -memory 20 -tolerate kwok.x-k8s.io/node busybox
           kubectl -n smoke wait --for=condition=complete job/smoke --timeout=2m
+      - name: only migpack allocates MIG claims
+        run: |
+          kubectl apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata: {name: plain, namespace: smoke}
+          spec:
+            tolerations: [{operator: Exists}]
+            resourceClaims: [{name: gpu, resourceClaimTemplateName: migpack-mig.nvidia.com}]
+            containers: [{name: c, image: busybox, resources: {claims: [{name: gpu}]}}]
+          EOF
+          for i in $(seq 30); do
+            kubectl -n smoke get events --field-selector involvedObject.name=plain | grep -q "allocated by migpack" && exit 0
+            sleep 2
+          done
+          kubectl -n smoke get events; exit 1
       - name: controller logs
         if: failure()
         run: kubectl -n migpack-system logs deploy/migpack --tail=200 || true

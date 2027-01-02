@@ -23,9 +23,12 @@ allocates other claims, and deallocates the claim when the pod goes.
 
 - No scheduler plugin or fork, and no selector on the placement.
 - Writing an allocation needs `update` on `resourceclaims/binding` (Kubernetes 1.36).
-- If the pod cannot run on that node, kube-scheduler drops the allocation and allocates the
-  claim itself. migpack therefore plans only on nodes that the pod's node selector, required
-  affinity and tolerations accept; other reasons, such as CPU the node lacks, still lead there.
+- The API server does not check that two claims share a device, so kube-scheduler, allocating
+  MIG claims of pods migpack does not manage, could pick a device migpack is handing out. A
+  `ValidatingAdmissionPolicy` lets only migpack's service account allocate claims of the MIG
+  device class; other pods asking for one stay pending with a message saying so.
+- If the pod cannot run on that node, kube-scheduler drops the allocation. migpack plans only
+  on nodes that the pod's node selector, required affinity and tolerations accept, and for any
+  other reason, such as CPU the node lacks, places the pod again on another node.
 - migpack does not evaluate device selectors, so a claim with one stays gated.
-- Only one migpack may run: two would hand out the same slices. kube-scheduler is a second
-  allocator for pods migpack does not manage, and the two can pick the same device at once.
+- Only one migpack may run: two would hand out the same slices.
