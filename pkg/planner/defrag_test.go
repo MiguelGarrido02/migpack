@@ -65,7 +65,17 @@ func TestDefragPicksTheCheapestPlan(t *testing.T) {
 	}
 }
 
-// Every plan on random clusters must leave valid GPUs with the request in place.
+// The 20 GB job holds a 1g.45gb it could shrink out of, but not into the half it is leaving.
+func TestDefragDestinationsAvoidTheJobsInTheWay(t *testing.T) {
+	c := cluster(t, "b200", []string{"1g.45gb@0", "1g.45gb@2", "1g.45gb@4", "1g.45gb@6"})
+	c = with(c, 0, 2, func(in *Instance) { in.Class, in.MemoryGB = Preemptible, 20 })
+	if plan, ok := (Defrag{}).Plan(c, Request{MemoryGB: 20}); ok {
+		t.Errorf("moved %s into its own slices to make room for %s", c.name(*plan.Moves[0].To), c.name(plan.Target))
+	}
+}
+
+// Every plan on random clusters, where some jobs hold more than they asked for, must leave valid
+// GPUs with the request in place.
 func TestDefragPlansAreValid(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 5))
 	names := []string{"a100", "h100", "h200", "b200"}
@@ -81,7 +91,7 @@ func TestDefragPlansAreValid(t *testing.T) {
 				if m.Fits(g.State, p, st) {
 					g.State = g.State.With(m.Profiles[p], st)
 					g.Instances = append(g.Instances, Instance{Profile: p, Start: st, Class: Class(r.IntN(3)),
-						MemoryGB: m.Profiles[p].MemoryGB, Busy: r.IntN(10) == 0, Lost: float64(r.IntN(100))})
+						MemoryGB: m.Profiles[p].MemoryGB / float64(1+r.IntN(2)), Busy: r.IntN(10) == 0, Lost: float64(r.IntN(100))})
 				}
 			}
 			c = append(c, g)
@@ -95,6 +105,19 @@ func TestDefragPlansAreValid(t *testing.T) {
 		states := make([]geometry.State, len(c))
 		for i := range c {
 			states[i] = c[i].State
+		}
+		place := func(p Placement) {
+			m := c[p.GPU].Model
+			if !m.Fits(states[p.GPU], p.Profile, p.Start) {
+				t.Fatalf("plan %+v overlaps", plan)
+			}
+			states[p.GPU] = states[p.GPU].With(m.Profiles[p.Profile], p.Start)
+		}
+		// Destinations are created first, while the jobs in the way still run.
+		for _, mv := range plan.Moves {
+			if mv.To != nil {
+				place(*mv.To)
+			}
 		}
 		cost, evicted := 0.0, 0.0
 		tm := c[plan.Target.GPU].Model.Profiles[plan.Target.Profile]
@@ -110,19 +133,7 @@ func TestDefragPlansAreValid(t *testing.T) {
 			states[mv.GPU] = states[mv.GPU].Without(m.Profiles[in.Profile], in.Start)
 			cost += mv.Cost
 		}
-		place := func(p Placement) {
-			m := c[p.GPU].Model
-			if !m.Fits(states[p.GPU], p.Profile, p.Start) {
-				t.Fatalf("plan %+v overlaps", plan)
-			}
-			states[p.GPU] = states[p.GPU].With(m.Profiles[p.Profile], p.Start)
-		}
 		place(plan.Target)
-		for _, mv := range plan.Moves {
-			if mv.To != nil {
-				place(*mv.To)
-			}
-		}
 		if math.Abs(cost-plan.Cost) > 1e-9 || tm.MemoryGB < req.MemoryGB || evicted >= req.MemoryGB {
 			t.Fatalf("cost %v vs %v, target %s for %v GB", cost, plan.Cost, tm.Name, req.MemoryGB)
 		}
