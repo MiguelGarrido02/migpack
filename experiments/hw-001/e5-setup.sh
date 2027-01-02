@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # E5 setup on the GPU host, after E1-E4: the DRA driver destroys MIG instances it did not create.
 # k3s with Kubernetes 1.36, the NVIDIA DRA driver with DynamicMIG, and migpack's chart, with its
-# thresholds divided by the replay's speedup of 10. Needs migpack-controller.tar, from
+# thresholds and restart cost over the replay's speedup of 10. Needs migpack-controller.tar, from
 #   docker buildx build --platform linux/amd64 -t migpack-controller:hw -o type=docker,dest=migpack-controller.tar .
 #
 #   sudo ./e5-setup.sh
@@ -28,5 +28,5 @@ kubectl get resourceslices -o yaml > out/e5-resourceslices.yaml
 k3s ctr images import migpack-controller.tar
 helm upgrade --install migpack ../../deploy/helm/migpack -n migpack-system --create-namespace --wait \
   --set image.repository=docker.io/library/migpack-controller --set image.tag=hw --set image.pullPolicy=Never \
-  --set defragAfter=180s --set cooldown=6s
+  --set defragAfter=180s --set cooldown=6s --set restart=6s
 ../../bin/linux-amd64/migpack status -kubeconfig "$KUBECONFIG"

@@ -1,5 +1,5 @@
 # E5: the workload replayed on the rented H100, in trace seconds. Replay it with -speedup 10 and
-# run the controller with -defrag-after 180s -cooldown 6s, the thresholds below over 10.
+# run the controller with -defrag-after 180s -cooldown 6s -restart 6s, the values below over 10.
 base:
   cluster: [{model: h100, count: 1}]
   placement: bestfit

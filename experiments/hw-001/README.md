@@ -87,9 +87,13 @@ comes last. After `e5-setup.sh`:
   -trace e5.csv -speedup 10 > out/e5-replay.jsonl 2> out/e5-summary.json
 ```
 
-About 20 minutes. Then, on the laptop, set `costs.create` and `costs.destroy` in
-`replay.yaml` to E2's medians and compare `out/e5-summary.json` with
-`migpack-sim run replay.yaml`: same wait, JCT and makespan fields, in trace seconds.
+About 45 minutes: the simulator's makespan is 25,600 trace seconds. The replay stops if a pod
+fails by itself; a pod stuck in ContainerCreating shows the DRA driver's error in
+`kubectl describe pod`. Then, on the laptop, set `costs.create` and `costs.destroy` in
+`replay.yaml` to E2's medians in trace seconds (`createGI` + `createCI`, and `destroyCI` +
+`destroyGI`, in ms, times 10/1000) and compare `out/e5-summary.json` with
+`migpack-sim run replay.yaml`: same wait, JCT and makespan fields, in trace seconds. The
+cluster's wait also holds the instance's creation, which the simulator counts in JCT only.
 
 ### Dry run on kind
 
