@@ -174,6 +174,13 @@ func TestInventorySkipsPlacementsTheHardwareLacks(t *testing.T) {
 		!slices.Contains(w, "n1/gpu-0: publishes 17 of the 18 h100 placements") {
 		t.Errorf("%+v %q", inv.gpus, w)
 	}
+	// Nor is one whose driver tainted a device, as when it is unhealthy.
+	tainted := h100Slice("n1", 2)
+	tainted.Spec.Devices[0].Taints = []resourceapi.DeviceTaint{{Key: "unhealthy", Effect: resourceapi.DeviceTaintEffectNoExecute}}
+	if inv, w := newInventory([]resourceapi.ResourceSlice{*tainted}, driver); len(inv.gpus) != 1 || inv.gpus[0].id != "n1/gpu-1" ||
+		!slices.Contains(w, "n1/gpu-0: gpu-0-mig-1g10gb-0 is tainted") {
+		t.Errorf("%+v %q", inv.gpus, w)
+	}
 }
 
 // The whole GPU shares the MIG devices' counters: once kube-scheduler allocates it, the GPU is full.

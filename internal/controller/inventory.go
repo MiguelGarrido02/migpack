@@ -42,8 +42,9 @@ var memorySlice = regexp.MustCompile(`(?i)memory.?slice.?(\d+)$`)
 // newInventory reads the MIG placements in a driver's ResourceSlices. A physical GPU is a
 // counter set of a pool; a placement is the run of memory-slice counters a device consumes.
 // A pool counts once its newest generation is fully published, and a GPU once it publishes every
-// placement of a known geometry; a device of another type that consumes memory slices, such as
-// the whole GPU, holds the placement with the same slices. Anything else is skipped and reported.
+// placement of a known geometry untainted; a device of another type that consumes memory slices,
+// such as the whole GPU, holds the placement with the same slices. Anything else is skipped and
+// reported.
 func newInventory(resourceSlices []resourceapi.ResourceSlice, driver string) (*inventory, []string) {
 	latest := map[string][]*resourceapi.ResourceSlice{}
 	for i := range resourceSlices {
@@ -98,6 +99,10 @@ func newInventory(resourceSlices []resourceapi.ResourceSlice, driver string) (*i
 						profiles[id] = map[string]bool{}
 					}
 					profiles[id][p] = true
+					if slices.ContainsFunc(d.Taints, func(t resourceapi.DeviceTaint) bool { return t.Effect != resourceapi.DeviceTaintEffectNone }) {
+						warnings = append(warnings, fmt.Sprintf("%s: %s is tainted", id, d.Name))
+						continue
+					}
 				} else if len(mem) == 0 {
 					continue
 				}
