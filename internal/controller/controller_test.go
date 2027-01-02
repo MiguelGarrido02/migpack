@@ -1,0 +1,290 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/utils/ptr"
+
+	"github.com/MiguelGarrido02/migpack/pkg/planner"
+)
+
+const driver = "gpu.nvidia.com"
+
+var t0 = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// h100Slice publishes a node's H100s the way gpu-sim does, including the placements it
+// wrongly offers (1g@7, 2g@6, 4g@4).
+func h100Slice(node string, gpus int) *resourceapi.ResourceSlice {
+	shapes := []struct {
+		profile string
+		mem, sm int
+		starts  []int
+	}{
+		{"1g.10gb", 1, 1, []int{0, 1, 2, 3, 4, 5, 6, 7}},
+		{"1g.20gb", 2, 1, []int{0, 2, 4, 6}},
+		{"2g.20gb", 2, 2, []int{0, 2, 4, 6}},
+		{"3g.40gb", 4, 3, []int{0, 4}},
+		{"4g.40gb", 4, 4, []int{0, 4}},
+		{"7g.80gb", 8, 7, []int{0}},
+	}
+	s := &resourceapi.ResourceSlice{
+		ObjectMeta: metav1.ObjectMeta{Name: node + "-mig"},
+		Spec: resourceapi.ResourceSliceSpec{Driver: driver, NodeName: ptr.To(node),
+			Pool: resourceapi.ResourcePool{Name: node, ResourceSliceCount: 1}},
+	}
+	for g := range gpus {
+		for _, sh := range shapes {
+			for _, st := range sh.starts {
+				counters := map[string]resourceapi.Counter{"sm-slices": {Value: *resource.NewQuantity(int64(sh.sm), resource.DecimalSI)}}
+				for i := st; i < st+sh.mem; i++ {
+					counters[fmt.Sprintf("memory-slice-%d", i)] = resourceapi.Counter{Value: *resource.NewQuantity(1, resource.DecimalSI)}
+				}
+				s.Spec.Devices = append(s.Spec.Devices, resourceapi.Device{
+					Name: fmt.Sprintf("gpu-%d-mig-%s-%d", g, strings.ReplaceAll(sh.profile, ".", ""), st),
+					Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
+						"type": {StringValue: ptr.To("mig")}, "profile": {StringValue: ptr.To(sh.profile)},
+					},
+					ConsumesCounters: []resourceapi.DeviceCounterConsumption{{CounterSet: fmt.Sprintf("gpu-%d", g), Counters: counters}},
+				})
+			}
+		}
+	}
+	return s
+}
+
+type job struct {
+	name, gb, class string
+	age             time.Duration
+	running         bool
+	device          string // allocated device, e.g. "gpu-0-mig-1g10gb-3"; empty: gated
+}
+
+func objects(node string, jobs []job) []runtime.Object {
+	var objs []runtime.Object
+	for i, j := range jobs {
+		uid := types.UID("uid-" + j.name)
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: j.name, Namespace: "ns", UID: uid,
+				CreationTimestamp: metav1.NewTime(t0.Add(-j.age).Add(time.Duration(i) * time.Millisecond)),
+				Annotations:       map[string]string{AnnMemory: j.gb, AnnClass: j.class}},
+			Spec: corev1.PodSpec{ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To(j.name)}}},
+		}
+		claim := &resourceapi.ResourceClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: j.name, Namespace: "ns", UID: "claim-" + uid},
+			Spec: resourceapi.ResourceClaimSpec{Devices: resourceapi.DeviceClaim{Requests: []resourceapi.DeviceRequest{{
+				Name: "gpu", Exactly: &resourceapi.ExactDeviceRequest{DeviceClassName: "mig.nvidia.com", AllocationMode: resourceapi.DeviceAllocationModeExactCount, Count: 1},
+			}}}},
+		}
+		if j.device == "" {
+			pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: Gate}}
+		} else {
+			claim.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+				Results: []resourceapi.DeviceRequestAllocationResult{{Request: "gpu", Driver: driver, Pool: node, Device: j.device}}}}
+			claim.Status.ReservedFor = []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: j.name, UID: uid}}
+			pod.Spec.NodeName = node
+			if j.running {
+				pod.Status.Phase = corev1.PodRunning
+				pod.Status.StartTime = &metav1.Time{Time: t0.Add(-j.age)}
+			}
+		}
+		objs = append(objs, pod, claim)
+	}
+	return append(objs, h100Slice(node, 1))
+}
+
+func newController(objs ...runtime.Object) (*Controller, *fake.Clientset) {
+	client := fake.NewClientset(objs...)
+	return &Controller{
+		Client: client, Driver: driver, DeviceClass: "mig.nvidia.com",
+		Replan: planner.Replan{Policy: planner.BestFit},
+		Log:    slog.New(slog.DiscardHandler),
+		Now:    func() time.Time { return t0 },
+	}, client
+}
+
+// current reads the cluster back, as a fresh informer cache would.
+func current(t *testing.T, client *fake.Clientset) State {
+	t.Helper()
+	ctx := context.Background()
+	pods, err := client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, _ := client.ResourceV1().ResourceClaims("").List(ctx, metav1.ListOptions{})
+	rs, _ := client.ResourceV1().ResourceSlices().List(ctx, metav1.ListOptions{})
+	return State{Pods: pods.Items, Claims: claims.Items, Slices: rs.Items}
+}
+
+func allocated(t *testing.T, client *fake.Clientset) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, cl := range current(t, client).Claims {
+		if a := cl.Status.Allocation; a != nil {
+			out[cl.Name] = a.Devices.Results[0].Device
+		}
+	}
+	return out
+}
+
+func TestInventorySkipsPlacementsTheHardwareLacks(t *testing.T) {
+	inv, warnings := newInventory([]resourceapi.ResourceSlice{*h100Slice("n1", 2)}, driver)
+	if len(inv.gpus) != 2 || inv.gpus[0].model.Name != "h100" || len(inv.devices) != 2*18 {
+		t.Fatalf("%d gpus, %d devices", len(inv.gpus), len(inv.devices))
+	}
+	if len(warnings) != 6 || !strings.Contains(strings.Join(warnings, " "), "gpu-0-mig-4g40gb-4 is not a valid 4g.40gb placement") {
+		t.Errorf("%q", warnings)
+	}
+	d := inv.devices[deviceKey(driver, "n1", "gpu-1-mig-3g40gb-4")]
+	if d == nil || d.at.GPU != 1 || d.at.Start != 4 || inv.gpus[1].model.Profiles[d.at.Profile].Name != "3g.40gb" || d.node != "n1" {
+		t.Errorf("%+v", d)
+	}
+	old := h100Slice("n1", 1)
+	old.Spec.Pool.Generation = -1
+	if inv, _ := newInventory([]resourceapi.ResourceSlice{*old, *h100Slice("n2", 1)}, driver); len(inv.gpus) != 1 {
+		t.Error("stale pool generation not ignored")
+	}
+}
+
+func TestReconcilePlacesExactDevicesAndUngates(t *testing.T) {
+	c, client := newController(objects("n1", []job{
+		{name: "a", gb: "30", device: "gpu-0-mig-3g40gb-0", running: true},
+		{name: "b", gb: "8", age: 2 * time.Second},
+		{name: "c", gb: "15", age: time.Second},
+	})...)
+	if err := c.Reconcile(context.Background(), current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	got := allocated(t, client)
+	if got["b"] != "gpu-0-mig-1g10gb-4" || got["c"] != "gpu-0-mig-1g20gb-6" {
+		t.Errorf("%v", got)
+	}
+	st := current(t, client)
+	for _, p := range st.Pods {
+		if gated(p.DeepCopy()) {
+			t.Errorf("%s still gated", p.Name)
+		}
+	}
+	for _, cl := range st.Claims {
+		if cl.Name == "b" && (cl.Status.ReservedFor[0].UID != "uid-b" || !slices.Contains(cl.Finalizers, resourceapi.Finalizer) ||
+			cl.Status.Allocation.NodeSelector.NodeSelectorTerms[0].MatchFields[0].Values[0] != "n1") {
+			t.Errorf("claim b: %+v %+v", cl.Finalizers, cl.Status)
+		}
+	}
+}
+
+// A cache that has not caught up must not hand the same slices to another pod.
+func TestReconcileOnAStaleCacheDoesNotDoubleBook(t *testing.T) {
+	objs := objects("n1", []job{{name: "a", gb: "80", age: 2 * time.Second}})
+	c, client := newController(objs...)
+	stale := current(t, client)
+	if err := c.Reconcile(context.Background(), stale); err != nil {
+		t.Fatal(err)
+	}
+	late := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "ns", UID: "uid-b", CreationTimestamp: metav1.NewTime(t0),
+		Annotations: map[string]string{AnnMemory: "5"}},
+		Spec: corev1.PodSpec{SchedulingGates: []corev1.PodSchedulingGate{{Name: Gate}}, ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("b")}}}}
+	claim := objects("n1", []job{{name: "b", gb: "5"}})[1].(*resourceapi.ResourceClaim)
+	for _, o := range []runtime.Object{late, claim} {
+		if err := client.Tracker().Add(o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale.Pods = append(stale.Pods, *late)
+	stale.Claims = append(stale.Claims, *claim)
+	if err := c.Reconcile(context.Background(), stale); err != nil {
+		t.Fatal(err)
+	}
+	if got := allocated(t, client); got["a"] != "gpu-0-mig-7g80gb-0" || got["b"] != "" {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestReconcileSkipsPodsItCannotPlan(t *testing.T) {
+	c, client := newController(objects("n1", []job{{name: "bad", gb: "lots"}, {name: "huge", gb: "81"}, {name: "ok", gb: "5"}})...)
+	if err := c.Reconcile(context.Background(), current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	if got := allocated(t, client); len(got) != 1 || got["ok"] == "" {
+		t.Errorf("%v", got)
+	}
+	if !strings.Contains(c.noted["ns/bad"], "not a positive number") {
+		t.Errorf("%v", c.noted)
+	}
+}
+
+// Seven preemptible 1g jobs fill the GPU; a whole-GPU job that waited past DefragAfter gets
+// the GPU once they are evicted, and a pinned job is never touched.
+func TestReconcileDefragmentsForAStarvingJob(t *testing.T) {
+	var jobs []job
+	for i := range 7 {
+		class := "preemptible"
+		if i == 6 {
+			class = "pinned"
+		}
+		jobs = append(jobs, job{name: fmt.Sprintf("s%d", i), gb: "5", class: class, running: true, age: time.Hour,
+			device: fmt.Sprintf("gpu-0-mig-1g10gb-%d", i)})
+	}
+	big := job{name: "big", gb: "40", age: 10 * time.Minute}
+	c, client := newController(objects("n1", append(jobs, big))...)
+	c.DefragAfter, c.Cooldown = 5*time.Minute, time.Minute
+	c.Defrag = planner.Defrag{MaxMoves: 1, Evict: true, Costs: planner.Costs{Restart: 60}}
+	if err := c.Reconcile(context.Background(), current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	var evicted []string
+	for _, a := range client.Actions() {
+		if a.GetSubresource() == "eviction" {
+			evicted = append(evicted, a.(k8stesting.CreateAction).GetObject().(interface{ GetName() string }).GetName())
+		}
+	}
+	slices.Sort(evicted)
+	if fmt.Sprint(evicted) != "[s0 s1 s2 s3]" {
+		t.Fatalf("evicted %v", evicted)
+	}
+	st := current(t, client)
+	for _, p := range st.Pods {
+		if p.Name == "big" && (p.Annotations[AnnTarget] != deviceKey(driver, "n1", "gpu-0-mig-3g40gb-0") || !gated(&p)) {
+			t.Fatalf("big: %v gated=%v", p.Annotations, gated(&p))
+		}
+	}
+
+	// Within the cooldown nothing more is evicted, and the target is not given away.
+	n := len(client.Actions())
+	if err := c.Reconcile(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.Actions()) != n {
+		t.Errorf("acted again: %v", client.Actions()[n:])
+	}
+
+	// The evicted pods go; their claims are released and big gets exactly its target.
+	for _, name := range evicted {
+		_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "ns", name)
+		_ = client.Tracker().Delete(resourceapi.SchemeGroupVersion.WithResource("resourceclaims"), "ns", name)
+	}
+	if err := c.Reconcile(context.Background(), current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	if got := allocated(t, client); got["big"] != "gpu-0-mig-3g40gb-0" {
+		t.Errorf("%v", got)
+	}
+	for _, p := range current(t, client).Pods {
+		if p.Name == "big" && (gated(&p) || p.Annotations[AnnTarget] != "") {
+			t.Errorf("big not released: %v", p.Annotations)
+		}
+	}
+}
