@@ -183,6 +183,60 @@ func TestInventorySkipsPlacementsTheHardwareLacks(t *testing.T) {
 	}
 }
 
+// The NVIDIA DRA driver (v0.5.1, DynamicMIG) on an H100 names devices by profile ID, counts
+// multiprocessors rather than SM slices, and publishes the +me variants and the whole GPU.
+func TestInventoryReadsTheNVIDIADriver(t *testing.T) {
+	shapes := []struct {
+		profile string
+		id, mem int
+		sms     int64
+		starts  []int
+	}{
+		{"1g.10gb", 19, 1, 16, []int{0, 1, 2, 3, 4, 5, 6}},
+		{"1g.10gb+me", 20, 1, 16, []int{0, 1, 2, 3, 4, 5, 6}},
+		{"1g.20gb", 15, 2, 16, []int{0, 2, 4, 6}},
+		{"2g.20gb", 14, 2, 32, []int{0, 2, 4}},
+		{"3g.40gb", 9, 4, 60, []int{0, 4}},
+		{"4g.40gb", 5, 4, 64, []int{0}},
+		{"7g.80gb", 0, 8, 132, []int{0}},
+	}
+	s := resourceapi.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "n1-gpu-0"},
+		Spec: resourceapi.ResourceSliceSpec{Driver: driver, NodeName: ptr.To("n1"),
+			Pool: resourceapi.ResourcePool{Name: "n1", ResourceSliceCount: 1}}}
+	consumes := func(start, mem int, sms int64) []resourceapi.DeviceCounterConsumption {
+		c := map[string]resourceapi.Counter{"multiprocessors": {Value: *resource.NewQuantity(sms, resource.DecimalSI)}}
+		for i := start; i < start+mem; i++ {
+			c[fmt.Sprintf("memory-slice-%d", i)] = resourceapi.Counter{Value: *resource.NewQuantity(1, resource.DecimalSI)}
+		}
+		return []resourceapi.DeviceCounterConsumption{{CounterSet: "gpu-0-counter-set", Counters: c}}
+	}
+	for _, sh := range shapes {
+		for _, st := range sh.starts {
+			name := strings.NewReplacer(".", "", "+", "-").Replace(sh.profile)
+			s.Spec.Devices = append(s.Spec.Devices, resourceapi.Device{
+				Name: fmt.Sprintf("gpu-0-mig-%s-%d-%d", name, sh.id, st),
+				Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
+					"type": {StringValue: ptr.To("mig")}, "profile": {StringValue: ptr.To(sh.profile)},
+					"parentUUID": {StringValue: ptr.To("GPU-0")},
+				},
+				ConsumesCounters: consumes(st, sh.mem, sh.sms),
+			})
+		}
+	}
+	s.Spec.Devices = append(s.Spec.Devices, resourceapi.Device{Name: "gpu-0",
+		Attributes:       map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{"type": {StringValue: ptr.To("gpu")}},
+		ConsumesCounters: consumes(0, 8, 132)})
+
+	inv, warnings := newInventory([]resourceapi.ResourceSlice{s}, driver)
+	if len(inv.gpus) != 1 || inv.gpus[0].model.Name != "h100" || len(inv.devices) != 18 || len(inv.others) != 8 || len(warnings) > 0 {
+		t.Fatalf("%d gpus, %d devices, %d others: %q", len(inv.gpus), len(inv.devices), len(inv.others), warnings)
+	}
+	me := inv.others[deviceKey(driver, "n1", "gpu-0-mig-1g10gb-me-20-3")]
+	if me == nil || me.at.Start != 3 || inv.gpus[0].model.Profiles[me.at.Profile].Name != "1g.10gb" {
+		t.Errorf("%+v", me)
+	}
+}
+
 // The whole GPU shares the MIG devices' counters: once kube-scheduler allocates it, the GPU is full.
 func TestReconcileCountsTheWholeGPU(t *testing.T) {
 	objs := objects("n1", []job{{name: "mig", gb: "5"}})
