@@ -102,7 +102,8 @@ func (c Config) build() (cluster, error) {
 	return cl, nil
 }
 
-// Jobs produces the workload: generated from Synthetic, or read from File relative to dir.
+// Jobs produces the workload: generated from Synthetic, or read from File, relative to dir
+// unless absolute.
 func (c Config) Jobs(dir string) ([]trace.Job, error) {
 	cl, err := c.build()
 	if err != nil {
@@ -115,7 +116,11 @@ func (c Config) Jobs(dir string) ([]trace.Job, error) {
 	case w.Synthetic != nil:
 		return w.Synthetic.Generate(rand.New(rand.NewPCG(c.Seed, c.Seed^0x9e3779b97f4a7c15)), cl.capacity)
 	}
-	f, err := os.Open(filepath.Join(dir, w.File))
+	path := w.File
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}

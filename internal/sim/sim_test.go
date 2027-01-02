@@ -172,6 +172,10 @@ func TestJobsFromFile(t *testing.T) {
 	if len(jobs) != 2 || jobs[0].ID != "a" || jobs[0].Arrival != 0 || jobs[1].ID != "c" || jobs[1].Arrival != 200 {
 		t.Errorf("%+v", jobs)
 	}
+	cfg.Workload.File = filepath.Join(dir, "t.csv")
+	if _, err := cfg.Jobs("elsewhere"); err != nil {
+		t.Errorf("absolute path: %v", err)
+	}
 	cfg.Workload.Synthetic = &trace.Synthetic{}
 	if _, err := cfg.Jobs(dir); err == nil || !strings.Contains(err.Error(), "exactly one") {
 		t.Errorf("both sources: %v", err)
