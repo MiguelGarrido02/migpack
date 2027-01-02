@@ -105,11 +105,13 @@ trace. Trace seconds:
 | | wait p50 | p95 | p99 | max | JCT p50 | JCT p99 | makespan |
 |---|---|---|---|---|---|---|---|
 | migpack-sim | 0 | 371 | 1017 | 1134 | 670 | 5058 | 7931 |
-| Cluster | 7 | 443 | 1027 | 1130 | 713 | 5338 | 7934 |
+| Cluster | 11 | 461 | 884 | 1032 | 716 | 5278 | 7943 |
 
-The controller behaves as its simulator does; the gap is the control plane's latency, about
-0.2 s a placement. Before the controller and the CLI raised client-go's default of 5 requests
-a second, the same replay waited ten times longer.
+The controller behaves as its simulator does. Runs differ by tens of seconds at p95, since a
+small delay changes later placements. The replay's poll delays arrivals, starts and completions
+by up to its length: polling every second instead of 200 ms, three runs waited about 720 at
+p95. Before the controller and the CLI raised client-go's default of 5 requests a second, the
+same replay waited ten times longer.
 
 ## Teardown
 

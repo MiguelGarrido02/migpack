@@ -103,7 +103,7 @@ func run(args []string) error {
 		limit := fs.Int("limit", 0, "replay only the first N jobs; all by default")
 		image := fs.String("image", "registry.k8s.io/pause:3.10", "image of the pods, which must run until deleted")
 		deviceClass := fs.String("device-class", "mig.nvidia.com", "device class of MIG instances")
-		poll := fs.Duration("poll", time.Second, "how often to look at the pods")
+		poll := fs.Duration("poll", 200*time.Millisecond, "how often to look at the pods, which bounds the replay's timing error")
 		tolerate := tolerations(fs)
 		if err := fs.Parse(args[1:]); err != nil {
 			return err

@@ -140,6 +140,15 @@ func TestPodsAskMigpackForTheJob(t *testing.T) {
 	}
 }
 
+func TestRefusesBadTiming(t *testing.T) {
+	for _, r := range []Config{{Speedup: 0, Poll: time.Second}, {Speedup: 10}} {
+		r.Client, r.Namespace = fake.NewClientset(), "default"
+		if err := r.Run(context.Background(), nil, func(Outcome) {}); err == nil {
+			t.Errorf("speedup %v, poll %v accepted", r.Speedup, r.Poll)
+		}
+	}
+}
+
 func TestKeptWork(t *testing.T) {
 	for _, c := range []struct{ progress, every, want float64 }{{9, 4, 8}, {3, 4, 0}, {9, 0, 0}} {
 		if got := keptWork(c.progress, c.every); got != c.want {

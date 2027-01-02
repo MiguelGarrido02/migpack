@@ -64,8 +64,8 @@ type run struct {
 // Run replays jobs, sorted by arrival, and reports each when it finishes. It removes what it
 // created when it returns.
 func (r Config) Run(ctx context.Context, jobs []trace.Job, emit func(Outcome)) error {
-	if !(r.Speedup > 0) || math.IsInf(r.Speedup, 0) {
-		return errors.New("speedup must be a positive number")
+	if !(r.Speedup > 0) || math.IsInf(r.Speedup, 0) || r.Poll <= 0 {
+		return errors.New("speedup and poll must be positive")
 	}
 	tmpl, err := controller.EnsureTemplate(ctx, r.Client, r.Namespace, r.DeviceClass)
 	if err != nil {
