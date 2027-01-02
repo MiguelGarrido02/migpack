@@ -61,7 +61,7 @@ type Result struct {
 	Jobs        int                        `json:"jobs"`
 	Completed   int                        `json:"completed"`
 	Rejected    int                        `json:"rejected"`
-	UsefulUtil  float64                    `json:"usefulUtil"` // requested GB·s of running jobs / capacity GB·s
+	UsefulUtil  float64                    `json:"usefulUtil"` // requested GB·s of running jobs, less lost work / capacity GB·s
 	AllocUtil   float64                    `json:"allocUtil"`  // GB·s of existing instances / capacity GB·s
 	Frag        float64                    `json:"frag"`       // time-weighted mean FragCost
 	Wait        metrics.Summary            `json:"wait"`
@@ -566,6 +566,9 @@ func (e *engine) preempt(j *job, progress float64) {
 	l := lost(j, progress)
 	j.done = progress - l
 	e.res.LostWork += l * j.MemoryGB
+	if dt := min(e.now, e.end) - max(e.now-l, e.begin); dt > 0 {
+		e.usefulGBs -= dt * j.MemoryGB // the lost work was not useful after all
+	}
 	e.res.Preemptions++
 }
 

@@ -272,3 +272,19 @@ func TestDefragWakesUpAtTheThreshold(t *testing.T) {
 		t.Errorf("defrags %d, whole-GPU waits %+v", r.Defrags, w)
 	}
 }
+
+// Over [0, 100] on 80 GB: a runs 11 s, is evicted without a checkpoint, and runs again from 61 s;
+// big runs from 11 s to 61 s. The first 11 s of a count as allocated but not as useful.
+func TestUsefulUtilExcludesLostWork(t *testing.T) {
+	jobs := []trace.Job{
+		{ID: "a", Duration: 1000, MemoryGB: 40, Class: 1},
+		{ID: "big", Arrival: 1, Duration: 50, MemoryGB: 80},
+		{ID: "c", Arrival: 100, Duration: 1, MemoryGB: 1},
+	}
+	cfg := h100s(1)
+	cfg.Defrag = Defrag{After: 10, MaxMoves: 1, Evict: true}
+	r := run(t, cfg, jobs)
+	if r.LostWork != 11*40 || !near(r.UsefulUtil, (50*80+39*40)/8000.0) || !near(r.AllocUtil, (11*40+50*80+39*40)/8000.0) {
+		t.Errorf("lost %v useful %v alloc %v", r.LostWork, r.UsefulUtil, r.AllocUtil)
+	}
+}
