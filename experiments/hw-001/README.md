@@ -5,7 +5,8 @@ Everything here was dry-run before paying: `migpack-probe` against NVIDIA's NVML
 `migpack replay` on kind, `e4.sh` with stubbed tools. The session only executes. Cap: €50,
 at most six hours. Outputs go to `out/` and are committed as they are.
 
-Work from `migpack/experiments/hw-001/` on the host.
+Work inside `tmux` from `migpack/experiments/hw-001/` on the host: an SSH drop kills what runs
+in the foreground, and the probe or the replay would leave instances or pods behind.
 
 ## Provider
 

@@ -127,7 +127,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer stop()
 		r := replay.Config{Client: client, Namespace: namespace, DeviceClass: *deviceClass, Image: *image,
 			Speedup: *speedup, Tolerations: *tolerate, Poll: *poll}

@@ -83,7 +83,7 @@ func run(args []string) error {
 		if *n < 1 {
 			return errors.New("-n must be at least 1")
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer stop()
 		stats := map[string]*[4][]float64{}
 		var order []string
