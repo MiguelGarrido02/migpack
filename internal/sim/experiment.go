@@ -1,10 +1,11 @@
 package sim
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -31,17 +32,16 @@ type Case struct {
 
 func ParseExperiment(data []byte) (Experiment, error) {
 	var x Experiment
-	js, err := yaml.YAMLToJSON(data)
+	js, err := yaml.YAMLToJSONStrict(data)
 	if err != nil {
 		return x, err
 	}
 	return x, strictDecode(js, &x)
 }
 
+// strictDecode rejects unknown fields and, unlike encoding/json, fields spelt in another case.
 func strictDecode(js []byte, v any) error {
-	d := json.NewDecoder(bytes.NewReader(js))
-	d.DisallowUnknownFields()
-	return d.Decode(v)
+	return jsonv2.Unmarshal(js, v, jsonv2.RejectUnknownMembers(true))
 }
 
 // Cases expands the sweep into one run per combination and seed, in a stable order.
@@ -99,9 +99,19 @@ func (x Experiment) config(params []Param, seed uint64) (Config, error) {
 		m = map[string]any{}
 	}
 	for _, p := range params {
-		if err := set(m, p.Key, p.Value); err != nil {
+		var v any // a copy: set may write into it when another key goes deeper
+		if js, err = json.Marshal(p.Value); err == nil {
+			err = json.Unmarshal(js, &v)
+		}
+		if err == nil {
+			err = set(m, p.Key, v)
+		}
+		if err != nil {
 			return cfg, err
 		}
+	}
+	if _, ok := m["seed"]; ok {
+		return cfg, errors.New("set seeds at the top level, not seed")
 	}
 	m["seed"] = seed
 	if js, err = json.Marshal(m); err != nil {

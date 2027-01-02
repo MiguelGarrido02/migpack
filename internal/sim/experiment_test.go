@@ -47,6 +47,10 @@ func TestExperimentErrors(t *testing.T) {
 		"empty sweep":     strings.Replace(exp, "[firstfit, minfrag]", "[]", 1),
 		"scalar parent":   strings.Replace(exp, "workload.synthetic.load", "placement.x", 1),
 		"bad value":       strings.Replace(exp, "minfrag", "worstfit", 1),
+		"seed in base":    strings.Replace(exp, "base:\n", "base:\n  seed: 7\n", 1),
+		"seed swept":      strings.Replace(exp, "sweep:\n", "sweep:\n  seed: [7, 8]\n", 1),
+		"duplicate key":   strings.Replace(exp, "base:\n", "base:\n  placement: minfrag\n  placement: firstfit\n", 1),
+		"key case":        strings.Replace(exp, "  placement: [", "  Placement: [", 1),
 	}
 	for name, src := range bad {
 		x, err := ParseExperiment([]byte(src))
@@ -55,6 +59,29 @@ func TestExperimentErrors(t *testing.T) {
 		}
 		if err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// Sweeping a value and a path inside it must not let one run's value leak into another's record.
+func TestOverlappingSweepKeysKeepTheirValues(t *testing.T) {
+	x, err := ParseExperiment([]byte(`
+base:
+  cluster: [{model: h100, count: 1}]
+sweep:
+  workload: [{synthetic: {jobs: 10, load: 0.5, medianDuration: 60, memoryGB: [{value: 10, weight: 1}]}}]
+  workload.synthetic.load: [0.2, 0.9]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases, err := x.Cases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		if got := c.Params[0].Value.(map[string]any)["synthetic"].(map[string]any)["load"]; got != 0.5 {
+			t.Errorf("case with load %v records a workload with load %v", c.Config.Workload.Synthetic.Load, got)
 		}
 	}
 }
