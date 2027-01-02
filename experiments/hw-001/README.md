@@ -23,8 +23,11 @@ survive a reboot. Powered-off instances may still bill: delete, never stop.
 ## Before paying
 
 - The image is Ubuntu 22.04 or later, since `migpack-probe` needs glibc 2.34, with driver 580
-  or later and `nvidia-container-toolkit`; PyTorch for `load.py` and `hold.py`
-  (`pip install torch` otherwise).
+  or later and `nvidia-container-toolkit`; PyTorch for `load.py` and `hold.py`, importable by
+  root too since `e4.sh` runs under sudo (otherwise `sudo apt-get install -y python3-pip &&
+  sudo pip install torch`, with `--break-system-packages` on 24.04; a few GB, so start it
+  first); and `cuda-checkpoint` on root's PATH, from NVIDIA's repository if missing:
+  `sudo curl -fLo /usr/local/bin/cuda-checkpoint https://raw.githubusercontent.com/NVIDIA/cuda-checkpoint/main/bin/x86_64_Linux/cuda-checkpoint && sudo chmod +x /usr/local/bin/cuda-checkpoint`.
 - Build: `make probe-linux`, and the controller image for E5:
   `docker buildx build --platform linux/amd64 -t migpack-controller:hw -o type=docker,dest=experiments/hw-001/migpack-controller.tar .`
 - Generate E5's trace: `go run ./cmd/migpack-sim trace synthetic -o experiments/hw-001/e5.csv experiments/hw-001/replay.yaml`.
