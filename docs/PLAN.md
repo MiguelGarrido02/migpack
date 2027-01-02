@@ -108,15 +108,15 @@ there is nothing to repack. What a release does create is a decision. L2 re-solv
 as a batch instead of first-come, first-served, and keeps reservations so that large requests
 are not starved by a stream of small ones. It touches only free slices.
 
-If Phase 4 shows that creating an instance is slow, L2 also keeps a small warm pool of
-pre-created idle partitions, and repacking applies to those.
+A warm pool of pre-created idle partitions was considered and dropped: the DRA driver creates
+and destroys an instance per claim, so there is nothing to keep warm.
 
 ### L3 — Defragment (when blocked; expensive)
 
-Triggered when a request waits although some GPU's free capacity would hold it if its
-partitions were rearranged. L3 searches for the cheapest set of moves that makes room, and
-applies it only if the expected gain — wait time saved, weighted by the size of the request —
-exceeds the cost of the moves.
+Triggered when a request has waited for a while although some GPU would hold it if its
+partitions were rearranged. L3 searches for the cheapest set of moves that makes room, moving
+the jobs in the way into free placements elsewhere, and applies it if it costs less than a cap
+in GB·s of disrupted work. Sending jobs back to the queue instead is optional.
 
 Each job declares a class, and the class sets what a move costs:
 
@@ -126,8 +126,8 @@ Each job declares a class, and the class sets what a move costs:
 | `preemptible` | training that checkpoints itself | stop, requeue, resume from its last checkpoint | work since that checkpoint, plus restart |
 | `migratable` | any CUDA process | freeze with `cuda-checkpoint` and CRIU, restore in the new partition | proportional to the GPU memory in use |
 
-Guardrails: a maximum number of moves per job, a rate limit per GPU, and hysteresis so that
-the planner does not oscillate between layouts.
+Guardrails: a maximum number of moves per job, a cooldown between rearrangements, and jobs sent
+back to the queue must be smaller in total than the request, so evictions cannot cascade.
 
 Whether `migratable` works across MIG instances is unknown (§12). If it does not, L3 works
 with `preemptible` jobs only.
@@ -238,7 +238,7 @@ helps mixed clusters, and Phase 2 targets large-job wait. See
 
 ### Phase 2 — L2 and L3 in simulation · €0
 
-- L2: batch replanning on release, reservations against starvation, the optional warm pool.
+- L2: batch replanning on release and reservations against starvation.
 - L3: move search, the cost model per job class, and the guardrails.
 - Sensitivity sweeps over creation and destruction latency, checkpoint and restore
   bandwidth, and checkpoint interval.
@@ -248,6 +248,14 @@ helps mixed clusters, and Phase 2 targets large-job wait. See
 
 **Gate B.** If L3 pays off only under costs that nothing plausible reaches, drop migration and
 keep preemption.
+
+**Outcome: met.** Compaction halves the p95 wait of whole-GPU jobs at every cost swept,
+including 0.1 GB/s migration and preemption without checkpoints. Preemption with checkpoints
+matches migration, so Phase 3 acts on preemptible jobs first. L2 reservations and evicting jobs
+back to the queue trade median for tail wait and stay off by default; the warm pool is dropped
+because the DRA driver owns instance lifetime. See
+[experiments/002-l2-replan](../experiments/002-l2-replan/README.md) and
+[experiments/003-l3-defragment](../experiments/003-l3-defragment/README.md).
 
 ### Phase 3 — Kubernetes without GPUs · €0
 

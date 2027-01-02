@@ -37,28 +37,45 @@ type Costs struct {
 	Restart  float64 `json:"restart"`
 }
 
+// Defrag enables L3 once a request has waited After seconds, at most once per Cooldown.
+type Defrag struct {
+	After    float64 `json:"after"`
+	Cooldown float64 `json:"cooldown"`
+	MaxCost  float64 `json:"maxCost"`  // GB·s; 0 means no limit
+	MaxMoves int     `json:"maxMoves"` // per job
+	Evict    bool    `json:"evict"`    // send jobs with nowhere to go back to the queue
+}
+
 type Config struct {
 	Cluster      []Pool   `json:"cluster"`
 	Workload     Workload `json:"workload"`
 	Placement    string   `json:"placement"`
 	Order        string   `json:"order"`
 	ReserveAfter float64  `json:"reserveAfter"`
+	Defrag       Defrag   `json:"defrag"`
 	Costs        Costs    `json:"costs"`
 	Seed         uint64   `json:"seed"`
 }
 
 type Result struct {
-	Jobs       int                        `json:"jobs"`
-	Completed  int                        `json:"completed"`
-	Rejected   int                        `json:"rejected"`
-	UsefulUtil float64                    `json:"usefulUtil"` // requested GB·s of running jobs / capacity GB·s
-	AllocUtil  float64                    `json:"allocUtil"`  // GB·s of existing instances / capacity GB·s
-	Frag       float64                    `json:"frag"`       // time-weighted mean FragCost
-	Wait       metrics.Summary            `json:"wait"`
-	WaitBySize map[string]metrics.Summary `json:"waitBySize"`
-	JCT        metrics.Summary            `json:"jct"`
-	Makespan   float64                    `json:"makespan"`
-	Events     int                        `json:"events"`
+	Jobs        int                        `json:"jobs"`
+	Completed   int                        `json:"completed"`
+	Rejected    int                        `json:"rejected"`
+	UsefulUtil  float64                    `json:"usefulUtil"` // requested GB·s of running jobs / capacity GB·s
+	AllocUtil   float64                    `json:"allocUtil"`  // GB·s of existing instances / capacity GB·s
+	Frag        float64                    `json:"frag"`       // time-weighted mean FragCost
+	Wait        metrics.Summary            `json:"wait"`
+	WaitBySize  map[string]metrics.Summary `json:"waitBySize"`
+	JCT         metrics.Summary            `json:"jct"`
+	Makespan    float64                    `json:"makespan"`
+	Events      int                        `json:"events"`
+	Defrags     int                        `json:"defrags"`
+	Migrations  int                        `json:"migrations"`  // moves that kept the job's progress
+	Preemptions int                        `json:"preemptions"` // moves that lost it back to a checkpoint
+	Requeues    int                        `json:"requeues"`    // moves back to the queue
+	MaxMoves    int                        `json:"maxMoves"`    // most moves suffered by one job
+	MoveCost    float64                    `json:"moveCost"`    // GB·s, as the planner estimated it
+	LostWork    float64                    `json:"lostWork"`    // GB·s of progress thrown away
 }
 
 type cluster struct {
@@ -93,8 +110,11 @@ func (c Config) build() (cluster, error) {
 		return cl, err
 	}
 	cl.replan.ReserveAfter = c.ReserveAfter
-	k := c.Costs
-	for _, v := range []float64{k.Create, k.Destroy, k.MoveGBps, k.Restart, c.ReserveAfter} {
+	k, d := c.Costs, c.Defrag
+	if d.After > 0 && d.MaxMoves < 1 {
+		return cl, errors.New("defrag.maxMoves must be at least 1, or jobs can be moved forever")
+	}
+	for _, v := range []float64{k.Create, k.Destroy, k.MoveGBps, k.Restart, c.ReserveAfter, d.After, d.Cooldown, d.MaxCost} {
 		if v < 0 || !finite(v) {
 			return cl, errors.New("costs and thresholds must be finite and non-negative")
 		}
@@ -178,6 +198,13 @@ type job struct {
 	in       *inst
 	finished float64
 	complete bool
+	startup  float64 // restart or restore time added to its next start
+	moves    int
+}
+
+type pending struct {
+	job int
+	at  planner.Placement
 }
 
 type kind uint8
@@ -187,6 +214,7 @@ const (
 	ready
 	finish
 	freed
+	tick // a queued job crosses a waiting threshold
 )
 
 type event struct {
@@ -229,6 +257,10 @@ type engine struct {
 	runningGB, allocGB, fragSum float64
 	usefulGBs, allocGBs, fragT  float64
 
+	pending    []pending // requests waiting for L3 moves to free their target
+	lastDefrag float64
+	tickAt     float64
+
 	res Result
 }
 
@@ -247,7 +279,7 @@ func simulate(cfg Config, jobs []trace.Job, check func(*engine)) (Result, error)
 	if err != nil {
 		return Result{}, err
 	}
-	e := &engine{cfg: cfg, cl: cl, end: math.Inf(1)}
+	e := &engine{cfg: cfg, cl: cl, end: math.Inf(1), lastDefrag: math.Inf(-1), tickAt: math.Inf(1)}
 	for _, m := range cl.models {
 		e.gpus = append(e.gpus, gpu{model: m})
 	}
@@ -311,6 +343,9 @@ func (e *engine) handle(ev event) {
 		e.queue = append(e.queue, ev.job)
 	case ready:
 		j := &e.jobs[ev.job]
+		if ev.version != j.version {
+			return
+		}
 		j.in.phase = running
 		j.runFrom = e.now
 		e.runningGB += j.MemoryGB
@@ -325,6 +360,10 @@ func (e *engine) handle(ev event) {
 		e.runningGB -= j.MemoryGB
 		e.release(j.gpu, j.in)
 		j.in = nil
+	case tick:
+		if ev.t == e.tickAt {
+			e.tickAt = math.Inf(1)
+		}
 	case freed:
 		g := &e.gpus[ev.gpu]
 		for i, in := range g.insts {
@@ -335,12 +374,28 @@ func (e *engine) handle(ev event) {
 		}
 		e.setState(ev.gpu, g.state.Without(g.model.Profiles[ev.in.profile], ev.in.start))
 		e.allocGB -= g.model.Profiles[ev.in.profile].MemoryGB
+		e.startPending()
 	}
 }
 
-func (e *engine) release(g int, in *inst) {
+func (e *engine) release(g int, in *inst) { e.releaseAfter(g, in, 0) }
+
+func (e *engine) releaseAfter(g int, in *inst, delay float64) {
 	in.phase, in.job = destroying, -1
-	e.push(event{t: e.now + e.cfg.Costs.Destroy, kind: freed, gpu: g, in: in})
+	e.push(event{t: e.now + delay + e.cfg.Costs.Destroy, kind: freed, gpu: g, in: in})
+}
+
+func (e *engine) startPending() {
+	kept := e.pending[:0]
+	for _, p := range e.pending {
+		g := e.gpus[p.at.GPU]
+		if g.model.Fits(g.state, p.at.Profile, p.at.Start) {
+			e.start(p.job, p.at)
+		} else {
+			kept = append(kept, p)
+		}
+	}
+	e.pending = kept
 }
 
 func (e *engine) placeable(j *job) bool {
@@ -366,12 +421,27 @@ func (e *engine) snapshot() planner.Cluster {
 			pi := planner.Instance{Profile: in.profile, Start: in.start, Busy: in.phase != running}
 			if in.job >= 0 {
 				j := &e.jobs[in.job]
-				pi.Job, pi.Class, pi.MemoryGB = j.ID, j.Class, j.MemoryGB
+				pi.Job, pi.Class, pi.MemoryGB, pi.Moves = j.ID, j.Class, j.MemoryGB, j.moves
+				pi.Lost = lost(j, e.progress(j))
 			}
 			c[i].Instances = append(c[i].Instances, pi)
 		}
 	}
+	for _, p := range e.pending {
+		m := e.gpus[p.at.GPU].model
+		c[p.at.GPU].Reserved |= m.Profiles[p.at.Profile].Mask(p.at.Start)
+	}
 	return c
+}
+
+func (e *engine) progress(j *job) float64 { return j.done + max(0, e.now-j.runFrom) }
+
+// lost is the work since the last checkpoint; without checkpoints a job restarts from scratch.
+func lost(j *job, progress float64) float64 {
+	if j.Checkpoint <= 0 {
+		return progress
+	}
+	return progress - j.Checkpoint*math.Floor(progress/j.Checkpoint)
 }
 
 func (e *engine) schedule() {
@@ -384,14 +454,10 @@ func (e *engine) schedule() {
 		reqs[i] = planner.Request{ID: j.ID, MemoryGB: j.MemoryGB, MinSM: j.MinSM, Class: j.Class, Waiting: e.now - j.queuedAt}
 	}
 	assigned := e.cl.replan.Plan(e.snapshot(), reqs)
-	if len(assigned) == 0 {
-		return
-	}
 	taken := make(map[int]bool, len(assigned))
 	for _, a := range assigned {
-		ji := e.queue[a.Request]
 		taken[a.Request] = true
-		e.start(ji, a.Placement)
+		e.start(e.queue[a.Request], a.Placement)
 	}
 	kept := e.queue[:0]
 	for i, ji := range e.queue {
@@ -400,18 +466,136 @@ func (e *engine) schedule() {
 		}
 	}
 	e.queue = kept
+	e.defrag()
+	e.armTick()
+}
+
+// armTick wakes the scheduler when the next queued job crosses ReserveAfter or Defrag.After.
+func (e *engine) armTick() {
+	next := math.Inf(1)
+	for _, ji := range e.queue {
+		q := e.jobs[ji].queuedAt
+		for _, d := range []float64{e.cfg.ReserveAfter, e.cfg.Defrag.After} {
+			if d > 0 && q+d > e.now {
+				next = min(next, q+d)
+			}
+		}
+	}
+	if d := e.cfg.Defrag; d.After > 0 && len(e.queue) > 0 && e.lastDefrag+d.Cooldown > e.now {
+		next = min(next, e.lastDefrag+d.Cooldown)
+	}
+	if next < e.tickAt {
+		e.tickAt = next
+		e.push(event{t: next, kind: tick})
+	}
+}
+
+// defrag runs L3 for the oldest request that has waited long enough.
+func (e *engine) defrag() {
+	d := e.cfg.Defrag
+	if d.After <= 0 || e.now-e.lastDefrag < d.Cooldown {
+		return
+	}
+	for qi, ji := range e.queue {
+		j := &e.jobs[ji]
+		if e.now-j.queuedAt < d.After {
+			continue
+		}
+		k := e.cfg.Costs
+		pl := planner.Defrag{MaxCost: d.MaxCost, MaxMoves: d.MaxMoves, Evict: d.Evict,
+			Costs: planner.Costs{Create: k.Create, MoveGBps: k.MoveGBps, Restart: k.Restart}}
+		plan, ok := pl.Plan(e.snapshot(), planner.Request{ID: j.ID, MemoryGB: j.MemoryGB, MinSM: j.MinSM, Class: j.Class})
+		if !ok {
+			return
+		}
+		e.queue = append(e.queue[:qi], e.queue[qi+1:]...)
+		e.pending = append(e.pending, pending{ji, plan.Target})
+		e.apply(plan)
+		e.lastDefrag = e.now
+		e.res.Defrags++
+		e.startPending()
+		return
+	}
+}
+
+func (e *engine) apply(plan planner.MovePlan) {
+	insts := make([]*inst, len(plan.Moves))
+	for i, mv := range plan.Moves {
+		insts[i] = e.gpus[mv.GPU].insts[mv.Instance]
+	}
+	k := e.cfg.Costs
+	for i, mv := range plan.Moves {
+		in := insts[i]
+		ji := in.job
+		j := &e.jobs[ji]
+		progress := e.progress(j)
+		j.version++
+		j.moves++
+		e.runningGB -= j.MemoryGB
+		e.res.MaxMoves = max(e.res.MaxMoves, j.moves)
+		e.res.MoveCost += mv.Cost
+		switch {
+		case mv.To != nil && j.Class == planner.Migratable:
+			secs := j.MemoryGB / k.MoveGBps
+			j.done = progress
+			e.releaseAfter(mv.GPU, in, secs)
+			e.place(ji, *mv.To)
+			e.push(event{t: e.now + max(secs, k.Create) + secs, kind: ready, job: ji, version: j.version})
+			e.res.Migrations++
+		case mv.To != nil:
+			e.preempt(j, progress)
+			e.release(mv.GPU, in)
+			e.place(ji, *mv.To)
+			e.push(event{t: e.now + k.Create + k.Restart, kind: ready, job: ji, version: j.version})
+		case j.Class == planner.Migratable:
+			secs := j.MemoryGB / k.MoveGBps
+			j.done, j.startup = progress, secs
+			e.releaseAfter(mv.GPU, in, secs)
+			e.requeue(ji)
+			e.res.Migrations++
+		default:
+			e.preempt(j, progress)
+			j.startup = k.Restart
+			e.release(mv.GPU, in)
+			e.requeue(ji)
+		}
+	}
+}
+
+func (e *engine) preempt(j *job, progress float64) {
+	l := lost(j, progress)
+	j.done = progress - l
+	e.res.LostWork += l * j.MemoryGB
+	e.res.Preemptions++
+}
+
+func (e *engine) requeue(ji int) {
+	e.res.Requeues++
+	e.jobs[ji].in = nil
+	e.jobs[ji].queuedAt = e.now
+	i, _ := slices.BinarySearch(e.queue, ji)
+	e.queue = slices.Insert(e.queue, i, ji)
 }
 
 func (e *engine) start(ji int, p planner.Placement) {
 	j := &e.jobs[ji]
+	j.waited += e.now - j.queuedAt
+	e.place(ji, p)
+	e.push(event{t: e.now + e.cfg.Costs.Create + j.startup, kind: ready, job: ji, version: j.version})
+	j.startup = 0
+}
+
+// place creates the instance a job will run in.
+func (e *engine) place(ji int, p planner.Placement) {
 	g := &e.gpus[p.GPU]
+	if !g.model.Fits(g.state, p.Profile, p.Start) {
+		panic(fmt.Sprintf("sim: %s@%d does not fit GPU %d", g.model.Profiles[p.Profile].Name, p.Start, p.GPU))
+	}
 	in := &inst{profile: p.Profile, start: p.Start, job: ji, phase: creating}
 	g.insts = append(g.insts, in)
 	e.setState(p.GPU, g.state.With(g.model.Profiles[p.Profile], p.Start))
 	e.allocGB += g.model.Profiles[p.Profile].MemoryGB
-	j.waited += e.now - j.queuedAt
-	j.gpu, j.in = p.GPU, in
-	e.push(event{t: e.now + e.cfg.Costs.Create, kind: ready, job: ji})
+	e.jobs[ji].gpu, e.jobs[ji].in = p.GPU, in
 }
 
 func (e *engine) result() Result {

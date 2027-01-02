@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 
@@ -152,38 +153,66 @@ func report(w io.Writer, records []record) {
 		}
 		index[k].rs = append(index[k].rs, r.Result)
 	}
+	type column struct {
+		name  string
+		cell  func(rs []sim.Result) string
+		moves bool // shown only when some run moved jobs
+	}
+	mean := func(rs []sim.Result, f func(sim.Result) float64) float64 {
+		s := 0.0
+		for _, x := range rs {
+			s += f(x)
+		}
+		return s / float64(len(rs))
+	}
+	pct := func(f func(sim.Result) float64) func([]sim.Result) string {
+		return func(rs []sim.Result) string { return fmt.Sprintf("%.1f%%", 100*mean(rs, f)) }
+	}
+	dur := func(f func(sim.Result) float64) func([]sim.Result) string {
+		return func(rs []sim.Result) string { return duration(mean(rs, f)) }
+	}
+	num := func(format string, f func(sim.Result) float64) func([]sim.Result) string {
+		return func(rs []sim.Result) string { return fmt.Sprintf(format, mean(rs, f)) }
+	}
+	all := []column{
+		{"runs", func(rs []sim.Result) string { return fmt.Sprint(len(rs)) }, false},
+		{"useful util", pct(func(x sim.Result) float64 { return x.UsefulUtil }), false},
+		{"alloc util", pct(func(x sim.Result) float64 { return x.AllocUtil }), false},
+		{"frag", num("%.3f", func(x sim.Result) float64 { return x.Frag }), false},
+		{"wait p50", dur(func(x sim.Result) float64 { return x.Wait.P50 }), false},
+		{"wait p95", dur(func(x sim.Result) float64 { return x.Wait.P95 }), false},
+		{"wait p99", dur(func(x sim.Result) float64 { return x.Wait.P99 }), false},
+		{"8/8 wait p95", dur(func(x sim.Result) float64 { return x.WaitBySize["8/8"].P95 }), false},
+		{"jct p50", dur(func(x sim.Result) float64 { return x.JCT.P50 }), false},
+		{"migrations", num("%.0f", func(x sim.Result) float64 { return float64(x.Migrations) }), true},
+		{"preemptions", num("%.0f", func(x sim.Result) float64 { return float64(x.Preemptions) }), true},
+		{"lost GB·h", num("%.0f", func(x sim.Result) float64 { return x.LostWork / 3600 }), true},
+		{"rejected", num("%.0f", func(x sim.Result) float64 { return float64(x.Rejected) }), false},
+	}
+	moved := slices.ContainsFunc(records, func(r record) bool { return r.Result.Migrations+r.Result.Preemptions > 0 })
 	var head []string
 	if len(rows) > 0 {
 		for _, p := range rows[0].params {
 			head = append(head, p.Key)
 		}
 	}
-	head = append(head, "runs", "useful util", "alloc util", "frag", "wait p50", "wait p95", "wait p99", "jct p50", "rejected")
+	var cols []column
+	for _, c := range all {
+		if moved || !c.moves {
+			cols = append(cols, c)
+			head = append(head, c.name)
+		}
+	}
 	fmt.Fprintln(w, "| "+strings.Join(head, " | ")+" |")
 	fmt.Fprintln(w, "|"+strings.Repeat(" --- |", len(head)))
 	for _, r := range rows {
-		mean := func(f func(sim.Result) float64) float64 {
-			s := 0.0
-			for _, x := range r.rs {
-				s += f(x)
-			}
-			return s / float64(len(r.rs))
-		}
 		var cells []string
 		for _, p := range r.params {
 			cells = append(cells, fmt.Sprint(p.Value))
 		}
-		cells = append(cells,
-			fmt.Sprint(len(r.rs)),
-			fmt.Sprintf("%.1f%%", 100*mean(func(x sim.Result) float64 { return x.UsefulUtil })),
-			fmt.Sprintf("%.1f%%", 100*mean(func(x sim.Result) float64 { return x.AllocUtil })),
-			fmt.Sprintf("%.3f", mean(func(x sim.Result) float64 { return x.Frag })),
-			duration(mean(func(x sim.Result) float64 { return x.Wait.P50 })),
-			duration(mean(func(x sim.Result) float64 { return x.Wait.P95 })),
-			duration(mean(func(x sim.Result) float64 { return x.Wait.P99 })),
-			duration(mean(func(x sim.Result) float64 { return x.JCT.P50 })),
-			fmt.Sprintf("%.0f", mean(func(x sim.Result) float64 { return float64(x.Rejected) })),
-		)
+		for _, c := range cols {
+			cells = append(cells, c.cell(r.rs))
+		}
 		fmt.Fprintln(w, "| "+strings.Join(cells, " | ")+" |")
 	}
 }

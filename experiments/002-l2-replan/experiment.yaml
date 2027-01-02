@@ -1,0 +1,25 @@
+# Experiment 001's synthetic workload, with queue order and reservations swept.
+base:
+  cluster: [{model: h100, count: 8}]
+  workload:
+    synthetic:
+      jobs: 5000
+      memoryGB:
+        - {value: 5, weight: 20}
+        - {value: 8, weight: 15}
+        - {value: 10, weight: 15}
+        - {value: 15, weight: 15}
+        - {value: 20, weight: 10}
+        - {value: 30, weight: 10}
+        - {value: 40, weight: 8}
+        - {value: 60, weight: 5}
+        - {value: 80, weight: 2}
+      medianDuration: 1800
+      sigma: 1
+  costs: {create: 5, destroy: 2}
+sweep:
+  placement: [firstfit, bestfit]
+  order: [fifo, largest]
+  reserveAfter: [0, 1800, 7200]
+  workload.synthetic.load: [0.8]
+seeds: [1, 2, 3, 4, 5]
