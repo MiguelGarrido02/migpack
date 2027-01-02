@@ -256,3 +256,19 @@ func TestDefragRandomInvariants(t *testing.T) {
 		}
 	}
 }
+
+// (20.1 + 60) - 20.1 < 60 and (80.1 + 30.1) - 80.1 < 30.1 in floating point: the wake-ups at
+// those times must still find the thresholds crossed.
+func TestDefragWakesUpAtTheThreshold(t *testing.T) {
+	var jobs []trace.Job
+	for i := range 14 {
+		jobs = append(jobs, trace.Job{ID: string(rune('a' + i)), Arrival: float64(i), Duration: 1000, MemoryGB: 10, Class: 1, Checkpoint: 100})
+	}
+	jobs = append(jobs, trace.Job{ID: "big1", Arrival: 20.1, Duration: 50, MemoryGB: 80}, trace.Job{ID: "big2", Arrival: 20.1, Duration: 50, MemoryGB: 80})
+	cfg := h100s(2)
+	cfg.Defrag = Defrag{After: 60, Cooldown: 30.1, MaxMoves: 1, Evict: true}
+	r := run(t, cfg, jobs)
+	if w := r.WaitBySize["8/8"]; r.Defrags != 2 || !near(w.P50, 60) || !near(w.Max, 90.1) {
+		t.Errorf("defrags %d, whole-GPU waits %+v", r.Defrags, w)
+	}
+}

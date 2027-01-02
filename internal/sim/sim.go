@@ -493,12 +493,12 @@ func (e *engine) armTick() {
 // defrag runs L3 for the oldest request that has waited long enough.
 func (e *engine) defrag() {
 	d := e.cfg.Defrag
-	if d.After <= 0 || e.now-e.lastDefrag < d.Cooldown {
+	if d.After <= 0 || e.now < e.lastDefrag+d.Cooldown {
 		return
 	}
 	for qi, ji := range e.queue {
 		j := &e.jobs[ji]
-		if e.now-j.queuedAt < d.After {
+		if e.now < j.queuedAt+d.After {
 			continue
 		}
 		k := e.cfg.Costs
