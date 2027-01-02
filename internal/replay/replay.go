@@ -111,15 +111,12 @@ func (r Config) Run(ctx context.Context, jobs []trace.Job, emit func(Outcome)) e
 				if p == nil {
 					rn.pod = ""
 				}
-			case p == nil || p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodFailed:
+			case p != nil && p.DeletionTimestamp == nil && (p.Status.Phase == corev1.PodFailed || p.Status.Phase == corev1.PodSucceeded):
+				return fmt.Errorf("pod %s ended by itself: %s", rn.pod, ended(p))
+			case p == nil || p.DeletionTimestamp != nil:
 				// Evicted: its owner would recreate it, with the work since its last checkpoint lost.
 				if running {
 					rn.left -= keptWork(at(now)-at(rn.since), rn.job.Checkpoint)
-				}
-				if p != nil && p.DeletionTimestamp == nil {
-					if err := r.delete(ctx, rn.pod); err != nil {
-						return err
-					}
 				}
 				rn.out.Restarts++
 				if err := r.submit(ctx, rn, tmpl, at(now)); err != nil {
@@ -152,6 +149,20 @@ func (r Config) Run(ctx context.Context, jobs []trace.Job, emit func(Outcome)) e
 		}
 	}
 	return nil
+}
+
+// ended is why a pod stopped, as the kubelet reports it.
+func ended(p *corev1.Pod) string {
+	why := string(p.Status.Phase)
+	if p.Status.Reason != "" {
+		why += " " + p.Status.Reason + ": " + p.Status.Message
+	}
+	for _, c := range p.Status.ContainerStatuses {
+		if t := c.State.Terminated; t != nil {
+			why += fmt.Sprintf(", %s exited %d (%s: %s)", c.Name, t.ExitCode, t.Reason, t.Message)
+		}
+	}
+	return why
 }
 
 func keptWork(progress, checkpoint float64) float64 {

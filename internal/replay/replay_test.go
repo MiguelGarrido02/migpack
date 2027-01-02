@@ -2,6 +2,7 @@ package replay
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -72,6 +73,36 @@ func TestRunsEachJobForItsDurationAndRecreatesEvictedOnes(t *testing.T) {
 	}
 	if _, err := c.ResourceV1().ResourceClaimTemplates("default").Get(ctx, "migpack-mig.nvidia.com", metav1.GetOptions{}); err != nil {
 		t.Error(err)
+	}
+}
+
+// A pod that fails by itself, as one whose image cannot start does, stops the replay rather
+// than being recreated forever.
+func TestStopsOnAPodThatFailsByItself(t *testing.T) {
+	c := fake.NewClientset()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			pods, _ := c.CoreV1().Pods("default").List(ctx, metav1.ListOptions{})
+			for _, p := range pods.Items {
+				if p.Status.Phase == "" {
+					p.Status.Phase = corev1.PodFailed
+					p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "job", State: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{ExitCode: 128, Reason: "StartError", Message: `exec: "sleep": executable file not found`}}}}
+					_, _ = c.CoreV1().Pods("default").UpdateStatus(ctx, &p, metav1.UpdateOptions{})
+				}
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	r := Config{Client: c, Namespace: "default", DeviceClass: "mig.nvidia.com", Image: "pause", Speedup: 100, Poll: time.Millisecond}
+	err := r.Run(ctx, []trace.Job{{ID: "a", Duration: 10, MemoryGB: 10}}, func(Outcome) {})
+	if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "StartError") {
+		t.Fatalf("%v", err)
+	}
+	if pods, _ := c.CoreV1().Pods("default").List(context.Background(), metav1.ListOptions{}); len(pods.Items) != 0 {
+		t.Errorf("left %d pods", len(pods.Items))
 	}
 }
 
