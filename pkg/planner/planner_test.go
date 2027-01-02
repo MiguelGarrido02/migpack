@@ -195,3 +195,20 @@ func TestParse(t *testing.T) {
 		t.Error("accepted lifo")
 	}
 }
+
+func TestRequestsStayOnTheGPUsTheyMayUse(t *testing.T) {
+	c := cluster(t, "h100", nil, nil, []string{"4g.40gb@0"})
+	only := []bool{false, false, true}
+	if p, ok := place(c, Request{MemoryGB: 40, Only: only}, BestFit, nil); !ok || p.GPU != 2 {
+		t.Errorf("%+v %v", p, ok)
+	}
+	queue := []Request{{ID: "a", MemoryGB: 80, Only: only}, {ID: "b", MemoryGB: 80}, {ID: "c", MemoryGB: 10, Only: only}}
+	if got := (Replan{Policy: BestFit}).Plan(c, queue); len(got) != 2 || got[0].Request != 1 || got[1].Request != 2 || got[1].GPU != 2 {
+		t.Errorf("%+v", got)
+	}
+	// a's reservation must land on the one GPU it may use, which then keeps c out.
+	queue[0].Waiting = 10
+	if got := (Replan{Policy: BestFit, ReserveAfter: 1}).Plan(c, queue); len(got) != 1 || got[0].Request != 1 {
+		t.Errorf("%+v", got)
+	}
+}

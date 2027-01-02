@@ -15,7 +15,7 @@ test: ## Run the unit tests with the race detector
 
 .PHONY: fmt
 fmt: ## Format the Go sources
-	gofmt -w .
+	gofmt -w $$(go list -f "{{.Dir}}" ./...)
 
 .PHONY: vet
 vet: ## Run go vet
@@ -23,7 +23,7 @@ vet: ## Run go vet
 
 .PHONY: check
 check: ## Everything CI runs: formatting, vet and tests
-	@unformatted="$$(gofmt -l .)"; \
+	@unformatted="$$(gofmt -l $$(go list -f "{{.Dir}}" ./...))"; \
 	if [ -n "$$unformatted" ]; then echo "Not gofmt-formatted:"; echo "$$unformatted"; exit 1; fi
 	go vet ./...
 	go test -race ./...

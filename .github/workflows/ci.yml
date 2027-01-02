@@ -18,3 +18,55 @@ jobs:
           go-version-file: go.mod
       - name: make check
         run: make check
+
+  # Against a kind cluster whose GPU nodes, MIG ResourceSlices and counters gpu-sim publishes.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: MiguelGarrido02/gpu-sim
+          ref: 0101d9ca4897c20b283d3729d7ae739415a6f5ec
+          path: gpu-sim
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: kind
+        run: |
+          curl -fsSLo kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+          sudo install kind /usr/local/bin/kind
+      - name: simulated cluster
+        working-directory: gpu-sim
+        run: CLUSTER_NAME=migpack hack/setup-cluster.sh topologies/h100-mig.yaml
+      - name: e2e tests
+        run: go test -tags e2e -count=1 -timeout 20m -v -run E2E ./internal/controller
+      - name: chart
+        run: |
+          docker build -t migpack-controller:ci .
+          kind load docker-image migpack-controller:ci --name migpack
+          helm install migpack deploy/helm/migpack -n migpack-system --create-namespace --wait \
+            --set image.repository=migpack-controller --set image.tag=ci --set image.pullPolicy=Never
+          kubectl create namespace smoke
+          go run ./cmd/migpack submit -n smoke -name smoke -memory 20 -tolerate kwok.x-k8s.io/node busybox
+          kubectl -n smoke wait --for=condition=complete job/smoke --timeout=2m
+      - name: only migpack allocates MIG claims
+        run: |
+          kubectl apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata: {name: plain, namespace: smoke}
+          spec:
+            tolerations: [{operator: Exists}]
+            resourceClaims: [{name: gpu, resourceClaimTemplateName: migpack-mig.nvidia.com}]
+            containers: [{name: c, image: busybox, resources: {claims: [{name: gpu}]}}]
+          EOF
+          for i in $(seq 30); do
+            kubectl -n smoke get events --field-selector involvedObject.name=plain | grep -q "allocated by migpack" && exit 0
+            sleep 2
+          done
+          kubectl -n smoke get events; exit 1
+      - name: controller logs
+        if: failure()
+        run: kubectl -n migpack-system logs deploy/migpack --tail=200 || true

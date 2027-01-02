@@ -1,0 +1,30 @@
+{{- if .Values.allocationPolicy }}
+# Only migpack allocates claims of the MIG device class. kube-scheduler would otherwise hand the
+# devices migpack plans with to other pods, and the API server does not check that two claims
+# share a device.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-allocation
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [resource.k8s.io], apiVersions: [v1], operations: [UPDATE], resources: [resourceclaims/status]}
+  matchConditions:
+    - name: allocates
+      expression: 'has(object.status) && has(object.status.allocation) && !(has(oldObject.status) && has(oldObject.status.allocation))'
+    - name: mig-claim
+      expression: 'has(object.spec.devices.requests) && object.spec.devices.requests.exists(r, has(r.exactly) && r.exactly.deviceClassName == {{ .Values.deviceClass | quote }})'
+  validations:
+    - expression: 'request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}"'
+      message: 'claims of class {{ .Values.deviceClass }} are allocated by migpack: annotate the pod with migpack.io/memory'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-allocation
+spec:
+  policyName: {{ .Release.Name }}-allocation
+  validationActions: [Deny]
+{{- end }}

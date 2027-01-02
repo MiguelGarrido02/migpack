@@ -50,6 +50,9 @@ func (d Defrag) Plan(c Cluster, r Request) (MovePlan, bool) {
 	var best MovePlan
 	found := false
 	for g, gpu := range c {
+		if !r.allowed(g) {
+			continue
+		}
 		m := gpu.Model
 		for _, p := range m.Candidates(r.MemoryGB, r.MinSM) {
 			pr := m.Profiles[p]

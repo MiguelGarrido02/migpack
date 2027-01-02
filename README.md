@@ -3,7 +3,8 @@
 **Dynamic MIG partitioning that places, replans and defragments GPU slices as jobs come and
 go.**
 
-> **Status: planning.** Nothing runs yet. [`docs/PLAN.md`](docs/PLAN.md) is the roadmap.
+> **Status: pre-release.** The planner, the simulator and the controller work on a simulated
+> cluster; nothing has run on a real GPU yet. [`docs/PLAN.md`](docs/PLAN.md) is the roadmap.
 
 NVIDIA Multi-Instance GPU (MIG) splits a GPU into hardware-isolated instances, but only in
 fixed sizes and at fixed positions. Tools that create the right-sized instance when a job
@@ -11,7 +12,7 @@ arrives already exist. None of them decides *where* it goes with the next jobs i
 *rearranges* running instances when a request is blocked only because the free slices are in
 the wrong places. migpack is that missing layer.
 
-Users ask for memory — `--vram 18GB` — and migpack works at three levels, from cheapest to
+Users ask for memory — `migpack submit -memory 18 IMAGE` — and migpack works at three levels, from cheapest to
 most expensive:
 
 1. **Place** each new request where it fragments the GPU least.
@@ -29,6 +30,25 @@ hardware in one short, pre-scripted session. The same planner library runs in al
 migpack does not reimplement what exists: the
 [NVIDIA DRA driver](https://dra-driver-nvidia-gpu.sigs.k8s.io/) creates and destroys the
 instances, Kueue handles queues and quotas, and SkyPilot can stay the front door.
+
+## Try it
+
+On a kind cluster with simulated MIG GPUs from gpu-sim (`hack/setup-cluster.sh
+topologies/h100-mig.yaml` there):
+
+```sh
+docker build -t migpack-controller:dev . && kind load docker-image migpack-controller:dev --name gpu-sim
+helm install migpack deploy/helm/migpack -n migpack-system --create-namespace \
+  --set image.repository=migpack-controller,image.tag=dev,image.pullPolicy=Never
+go run ./cmd/migpack submit -memory 18 -tolerate kwok.x-k8s.io/node busybox
+go run ./cmd/migpack status
+```
+
+Any pod annotated `migpack.io/memory: "18"` with a claim from the MIG device class is placed
+the same way; only migpack allocates such claims. With Kueue, map the class to a quota
+resource (`resources.deviceClassMappings` in its configuration) and submit with `-queue`:
+migpack places a pod once Kueue admits it. `go run ./cmd/migpack-sim run experiments/001-l1-placement/experiment.yaml` runs a
+simulation.
 
 ## Documentation
 
