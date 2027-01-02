@@ -12,7 +12,8 @@
 # Raw experiment output; each experiment commits only its summary
 /experiments/*/results/
 
-# Editors and OS
+# Editors, agents and OS
+/.claude/worktrees/
 .DS_Store
 .idea/
 .vscode/

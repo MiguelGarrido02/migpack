@@ -1,0 +1,29 @@
+# Every job migratable: how slow can checkpoint and restore be before L3 stops paying off?
+base:
+  cluster: [{model: h100, count: 8}]
+  placement: bestfit
+  workload:
+    synthetic:
+      jobs: 5000
+      load: 0.8
+      memoryGB:
+        - {value: 5, weight: 20}
+        - {value: 8, weight: 15}
+        - {value: 10, weight: 15}
+        - {value: 15, weight: 15}
+        - {value: 20, weight: 10}
+        - {value: 30, weight: 10}
+        - {value: 40, weight: 8}
+        - {value: 60, weight: 5}
+        - {value: 80, weight: 2}
+      medianDuration: 1800
+      sigma: 1
+      classes: {migratable: 1}
+      checkpoint: 0
+  costs: {destroy: 2, restart: 60}
+  defrag: {maxMoves: 2, cooldown: 60}
+sweep:
+  defrag.after: [0, 1800]
+  costs.create: [5, 60]
+  costs.moveGBps: [0.1, 0.5, 2, 8, 32]
+seeds: [1, 2, 3, 4, 5]
