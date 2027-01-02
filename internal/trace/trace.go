@@ -131,12 +131,20 @@ func (s Synthetic) Generate(rng *rand.Rand, capacityGB float64) ([]Job, error) {
 	classes := []Weighted{{float64(planner.Pinned), 1}}
 	if len(s.Classes) > 0 {
 		classes = classes[:0]
+		total := 0.0
 		for _, name := range slices.Sorted(maps.Keys(s.Classes)) {
 			c, err := planner.ParseClass(name)
 			if err != nil {
 				return nil, err
 			}
+			if w := s.Classes[name]; !(w >= 0) || math.IsInf(w, 0) {
+				return nil, fmt.Errorf("class %s: weight %v invalid", name, w)
+			}
 			classes = append(classes, Weighted{float64(c), s.Classes[name]})
+			total += s.Classes[name]
+		}
+		if total <= 0 {
+			return nil, fmt.Errorf("class weights sum to zero")
 		}
 	}
 	meanDur := s.Median * math.Exp(s.Sigma*s.Sigma/2)

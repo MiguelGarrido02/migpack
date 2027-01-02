@@ -79,6 +79,8 @@ func TestSyntheticRejectsNonsense(t *testing.T) {
 		func(s *Synthetic) { s.MemoryGB = []Weighted{{10, 0}} },
 		func(s *Synthetic) { s.MemoryGB = []Weighted{{-1, 1}} },
 		func(s *Synthetic) { s.Classes = map[string]float64{"gold": 1} },
+		func(s *Synthetic) { s.Classes = map[string]float64{"pinned": -1, "preemptible": 2} },
+		func(s *Synthetic) { s.Classes = map[string]float64{"pinned": 0} },
 		func(s *Synthetic) { s.Sigma = 40 },
 		func(s *Synthetic) { s.MemoryGB = []Weighted{{1e308, 1e308}, {1e308, 1e308}} },
 	}
