@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	resourceapi "k8s.io/api/resource/v1"
 
@@ -42,9 +43,9 @@ var memorySlice = regexp.MustCompile(`(?i)memory.?slice.?(\d+)$`)
 // newInventory reads the MIG placements in a driver's ResourceSlices. A physical GPU is a
 // counter set of a pool; a placement is the run of memory-slice counters a device consumes.
 // A pool counts once its newest generation is fully published, and a GPU once it publishes every
-// placement of a known geometry untainted; a device of another type that consumes memory slices,
-// such as the whole GPU, holds the placement with the same slices. Anything else is skipped and
-// reported.
+// placement of a known geometry untainted; any other device that consumes memory slices, such
+// as the whole GPU or a profile variant like 1g.10gb+me, holds the placement with the same
+// slices. Anything else is skipped and reported.
 func newInventory(resourceSlices []resourceapi.ResourceSlice, driver string) (*inventory, []string) {
 	latest := map[string][]*resourceapi.ResourceSlice{}
 	for i := range resourceSlices {
@@ -95,6 +96,11 @@ func newInventory(resourceSlices []resourceapi.ResourceSlice, driver string) (*i
 				p := ""
 				if attribute(d.Attributes, driver, "type") == "mig" {
 					p = attribute(d.Attributes, driver, "profile")
+				}
+				if strings.ContainsAny(p, "+-") {
+					p = "" // a variant, such as 1g.10gb+me, holds the slices of the plain profile
+				}
+				if p != "" {
 					if profiles[id] == nil {
 						profiles[id] = map[string]bool{}
 					}

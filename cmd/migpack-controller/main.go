@@ -62,6 +62,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	cfg.QPS, cfg.Burst = 50, 100 // kube-scheduler's; client-go's 5 allows under two placements a second
 	client, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return err

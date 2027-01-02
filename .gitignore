@@ -23,3 +23,5 @@
 kubeconfig
 *.kubeconfig
 .env
+/experiments/hw-001/*.tar
+/experiments/hw-001/e5.csv
