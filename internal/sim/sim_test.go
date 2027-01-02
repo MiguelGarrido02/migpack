@@ -288,3 +288,20 @@ func TestUsefulUtilExcludesLostWork(t *testing.T) {
 		t.Errorf("lost %v useful %v alloc %v", r.LostWork, r.UsefulUtil, r.AllocUtil)
 	}
 }
+
+// m is evicted at 11 s and its 400 s checkpoint is written by 411 s. GPU 1 frees at 30 s, but the
+// restore can only start once the checkpoint exists: m ends at 411 + 400 + 9989 s.
+func TestRestoreWaitsForTheCheckpoint(t *testing.T) {
+	jobs := []trace.Job{
+		{ID: "m", Duration: 10000, MemoryGB: 40, Class: 2},
+		{ID: "x", Duration: 30, MemoryGB: 80},
+		{ID: "big", Arrival: 1, Duration: 50, MemoryGB: 80},
+	}
+	cfg := h100s(2)
+	cfg.Costs = Costs{MoveGBps: 0.1}
+	cfg.Defrag = Defrag{After: 10, MaxMoves: 1, Evict: true}
+	r := run(t, cfg, jobs)
+	if r.Requeues != 1 || !near(r.Makespan, 10800) {
+		t.Errorf("requeues %d, makespan %v", r.Requeues, r.Makespan)
+	}
+}
