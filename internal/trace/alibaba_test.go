@@ -57,6 +57,9 @@ func TestReadAlibaba2023Errors(t *testing.T) {
 		mem float64
 	}{
 		"no memory":      {head, 0},
+		"NaN memory":     {head, math.NaN()},
+		"NaN time":       {head + "p,1,500,LS,NaN,10,0\n", 80},
+		"infinite time":  {head + "p,1,500,LS,0,+Inf,0\n", 80},
 		"missing column": {"name,num_gpu,gpu_milli,qos,creation_time,deletion_time\n", 80},
 		"bad number":     {head + "p,1,500,LS,abc,10,0\n", 80},
 		"short row":      {head + "p,1,500\n", 80},

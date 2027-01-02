@@ -34,6 +34,7 @@ func TestReadCSVRejectsBadRows(t *testing.T) {
 	for _, row := range []string{
 		"a,-1,1,1,0,pinned,0", "a,0,NaN,1,0,pinned,0", "a,0,1,0,0,pinned,0",
 		"a,0,1,1,0,gold,0", "a,0,1,1,0,pinned", "a,0,+Inf,1,0,pinned,0",
+		"a,0,1,1,2.5,pinned,0", "a,0,1,1,1e19,pinned,0", // 1e19 used to become MaxInt64 on arm64, MinInt64 on amd64
 	} {
 		if _, err := ReadCSV(strings.NewReader(head + row + "\n")); err == nil {
 			t.Errorf("accepted %q", row)

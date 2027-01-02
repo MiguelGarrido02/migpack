@@ -89,10 +89,12 @@ func parseRow(row []string) (Job, error) {
 	j.Arrival = num(row[1], "arrival", 0)
 	j.Duration = num(row[2], "duration", 0)
 	j.MemoryGB = num(row[3], "memory_gb", 0)
-	j.MinSM = int(num(row[4], "min_sm", 0))
 	j.Checkpoint = num(row[6], "checkpoint", 0)
 	if err != nil {
 		return j, err
+	}
+	if j.MinSM, err = strconv.Atoi(row[4]); err != nil || j.MinSM < 0 {
+		return j, fmt.Errorf("min_sm %q is not a count of compute slices", row[4])
 	}
 	if j.MemoryGB == 0 {
 		return j, fmt.Errorf("memory_gb must be positive")

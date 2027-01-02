@@ -2,8 +2,10 @@ package trace
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 
@@ -26,7 +28,7 @@ type AlibabaStats struct {
 // (best-effort) pods are preemptible, LS, Burstable and Guaranteed pods are pinned.
 func ReadAlibaba2023(r io.Reader, gpuMemoryGB float64) ([]Job, AlibabaStats, error) {
 	var st AlibabaStats
-	if gpuMemoryGB <= 0 {
+	if !(gpuMemoryGB > 0) || math.IsInf(gpuMemoryGB, 0) {
 		return nil, st, fmt.Errorf("alibaba: gpu memory must be positive")
 	}
 	cr := csv.NewReader(r)
@@ -60,6 +62,9 @@ func ReadAlibaba2023(r io.Reader, gpuMemoryGB float64) ([]Job, AlibabaStats, err
 		st.Rows++
 		num := func(name string) (float64, error) {
 			v, err := strconv.ParseFloat(rec[col[name]], 64)
+			if err == nil && (math.IsNaN(v) || math.IsInf(v, 0)) {
+				err = errors.New("not finite")
+			}
 			if err != nil {
 				return 0, fmt.Errorf("alibaba: line %d: %s: %w", line, name, err)
 			}
