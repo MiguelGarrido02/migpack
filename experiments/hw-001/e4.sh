@@ -7,6 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p out
+command -v cuda-checkpoint >/dev/null || { echo "cuda-checkpoint is not on root's PATH" >&2; exit 1; }
 nvidia-smi -pm 1 >&2
 nvidia-smi --query-gpu=driver_version --format=csv,noheader >&2
 
@@ -16,7 +17,7 @@ uuids() { nvidia-smi -L | grep -o 'MIG-[0-9a-f-]*' | sort || true; }
 create() { # PROFILE-ID:START; prints the new instance's UUID
   local before
   before=$(uuids)
-  nvidia-smi mig -i 0 -cgi "$1" -C >&2
+  nvidia-smi mig -i 0 -cgi "$1" -C >&2 || return
   comm -13 <(echo "$before") <(uuids)
 }
 cleanup() {
