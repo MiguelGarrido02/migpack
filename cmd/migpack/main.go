@@ -101,7 +101,7 @@ func run(args []string) error {
 		path := fs.String("trace", "", "trace CSV, as migpack-sim trace writes")
 		speedup := fs.Float64("speedup", 60, "trace seconds per second")
 		limit := fs.Int("limit", 0, "replay only the first N jobs; all by default")
-		image := fs.String("image", "registry.k8s.io/pause:3.10", "image of the pods, which only wait")
+		image := fs.String("image", "registry.k8s.io/pause:3.10", "image of the pods, which must run until deleted")
 		deviceClass := fs.String("device-class", "mig.nvidia.com", "device class of MIG instances")
 		poll := fs.Duration("poll", time.Second, "how often to look at the pods")
 		tolerate := tolerations(fs)

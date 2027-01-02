@@ -91,6 +91,10 @@ func TestPodsAskMigpackForTheJob(t *testing.T) {
 		a[controller.AnnCheckpoint] != "10" || len(p.Spec.SchedulingGates) != 1 {
 		t.Errorf("%v %v", a, p.Spec.SchedulingGates)
 	}
+	// The default image, pause, holds no shell tools: a command would fail to start.
+	if c := p.Spec.Containers[0]; c.Image != "busybox" || len(c.Command)+len(c.Args) > 0 {
+		t.Errorf("container %s runs %v %v", c.Image, c.Command, c.Args)
+	}
 }
 
 func TestKeptWork(t *testing.T) {

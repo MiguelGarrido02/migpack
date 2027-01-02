@@ -185,7 +185,7 @@ func (r Config) submit(ctx context.Context, rn *run, tmpl string, now float64) e
 			SchedulingGates: []corev1.PodSchedulingGate{{Name: controller.Gate}},
 			ResourceClaims:  []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: ptr.To(tmpl)}},
 			Containers: []corev1.Container{{
-				Name: "job", Image: r.Image, Command: []string{"sleep", "infinity"},
+				Name: "job", Image: r.Image,
 				Resources: corev1.ResourceRequirements{Claims: []corev1.ResourceClaim{{Name: "gpu"}}},
 			}},
 		},
