@@ -18,3 +18,38 @@ jobs:
           go-version-file: go.mod
       - name: make check
         run: make check
+
+  # Against a kind cluster whose GPU nodes, MIG ResourceSlices and counters gpu-sim publishes.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: MiguelGarrido02/gpu-sim
+          ref: 4bf732b611aa64bc5e71e41b7e1471f16b75fa29
+          path: gpu-sim
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: kind
+        run: |
+          curl -fsSLo /usr/local/bin/kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+          chmod +x /usr/local/bin/kind
+      - name: simulated cluster
+        run: CLUSTER_NAME=migpack gpu-sim/hack/setup-cluster.sh gpu-sim/topologies/h100-mig.yaml
+      - name: e2e tests
+        run: go test -tags e2e -count=1 -timeout 20m -v -run E2E ./internal/controller
+      - name: chart
+        run: |
+          docker build -t migpack-controller:ci .
+          kind load docker-image migpack-controller:ci --name migpack
+          helm install migpack deploy/helm/migpack -n migpack-system --create-namespace --wait \
+            --set image.repository=migpack-controller --set image.tag=ci --set image.pullPolicy=Never
+          kubectl create namespace smoke
+          go run ./cmd/migpack submit -n smoke -name smoke -memory 20 -tolerate kwok.x-k8s.io/node busybox
+          kubectl -n smoke wait --for=condition=complete job/smoke --timeout=2m
+      - name: controller logs
+        if: failure()
+        run: kubectl -n migpack-system logs deploy/migpack --tail=200 || true
