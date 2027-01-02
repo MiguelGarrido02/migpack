@@ -71,20 +71,18 @@ migpack                                  which GPU, profile and placement;
 Kubernetes DRA + NVIDIA DRA driver       creates and destroys MIG instances          (exists)
 ```
 
-A request's life, once Phase 3 lands:
+A request's life:
 
-1. A pod asks for memory and an isolation level. The exact API is decided in Phase 3:
-   annotations first, a CRD only if they fall short.
-2. An admission webhook holds the pod with a scheduling gate.
+1. A pod asks for memory through annotations (`migpack.io/memory`, `migpack.io/class`,
+   `migpack.io/checkpoint`) and a claim for one device of the MIG class.
+2. A `MutatingAdmissionPolicy` holds the pod with a scheduling gate.
 3. The planner picks GPU, profile and placement (L1), or leaves the pod queued.
-4. migpack pins that choice so that the Kubernetes scheduler can only confirm it, then lifts
-   the gate.
+4. migpack allocates the claim to that device and lifts the gate; kube-scheduler binds the
+   pod ([ADR 0004](adr/0004-pin-by-allocating-the-claim.md)).
 5. The DRA driver creates the instance when the pod is prepared on the node, and destroys it
    when the claim is released.
 6. A release triggers L2. A request that cannot be placed although the capacity exists
-   triggers L3.
-
-How step 4 pins the choice is the main open design question (§12).
+   triggers L3, which evicts preemptible pods and holds the freed placement for it.
 
 ## 5. The three levels
 
@@ -170,8 +168,8 @@ GitHub Actions, which is free for public repositories.
 migpack/
 ├── cmd/
 │   ├── migpack-sim/          simulator CLI                              (Phase 1)
-│   ├── migpack-controller/   Kubernetes controller and webhook          (Phase 3)
-│   ├── migpack/              user CLI: submit --vram 18GB               (Phase 3)
+│   ├── migpack-controller/   Kubernetes controller                      (Phase 3)
+│   ├── migpack/              user CLI: submit -memory 18                (Phase 3)
 │   └── migpack-probe/        hardware measurement tool                  (Phase 4)
 ├── pkg/                      importable by other projects
 │   ├── geometry/             MIG profiles, placement tables, slice arithmetic
@@ -180,14 +178,12 @@ migpack/
 │   ├── sim/                  discrete-event engine and cost model
 │   ├── trace/                workload generators and trace loaders
 │   ├── metrics/              utilisation, fragmentation and wait-time accounting
-│   ├── controller/           reconcilers and webhooks                   (Phase 3)
+│   ├── controller/           reconciler, inventory, e2e tests           (Phase 3)
 │   └── probe/                NVML experiments                           (Phase 4)
-├── api/v1alpha1/             CRD types, only if annotations fall short  (Phase 3)
 ├── configs/                  example clusters and policy configurations (Phase 1)
 ├── experiments/              one folder per experiment: config, README, summary (Phase 1)
 ├── traces/                   download scripts; the data is never committed (Phase 1)
 ├── deploy/helm/migpack/      Helm chart                                 (Phase 3)
-├── hack/                     developer scripts                          (Phase 3)
 ├── docs/
 │   ├── PLAN.md               this file
 │   ├── adr/                  architecture decision records
@@ -259,8 +255,8 @@ because the DRA driver owns instance lifetime. See
 
 ### Phase 3 — Kubernetes without GPUs · €0
 
-- `internal/controller` and `cmd/migpack-controller`: webhook, scheduling gates, pinning and
-  release handling.
+- `internal/controller` and `cmd/migpack-controller`: scheduling gates, pinning and release
+  handling.
 - Tested on a kind + KWOK cluster whose GPUs, partitionable `ResourceSlice`s and MIG counters
   are published by gpu-sim.
 - A differential test: one arrival sequence, fed through the simulator and through the
@@ -350,11 +346,10 @@ keeps billing.
 
 ## 12. Risks and open questions
 
-- **Pinning the placement.** A `ResourceClaim`'s spec is immutable once created, so migpack
-  has to fix its choice some other way. Options to prototype on gpu-sim in Phase 3: create
-  the claim itself, with an exact selector, before lifting the gate; allocate the claim by
-  writing its status, if the scheduler honours an allocation made by another component; or
-  steer the scheduler with a scoring plugin. The outcome becomes an ADR.
+- **Pinning the placement.** Settled in Phase 3 by writing the claim's allocation
+  ([ADR 0004](adr/0004-pin-by-allocating-the-claim.md)). It relies on kube-scheduler keeping
+  an allocation it did not make, which is how DRA's own claim reuse works but is not a
+  documented contract for third parties.
 - **`DynamicMIG` is alpha.** Its API and behaviour may change. [ADR 0003](adr/0003-actuate-through-the-dra-driver.md)
   keeps a fallback: a node agent that drives NVML directly, as nos did.
 - **Placement tables.** NVIDIA publishes placements as text only for A100. For H100, H200
