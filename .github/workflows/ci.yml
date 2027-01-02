@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: MiguelGarrido02/gpu-sim
-          ref: 4bf732b611aa64bc5e71e41b7e1471f16b75fa29
+          ref: 0101d9ca4897c20b283d3729d7ae739415a6f5ec
           path: gpu-sim
       - uses: actions/setup-go@v6
         with:
