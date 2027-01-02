@@ -25,6 +25,7 @@ func deviceKey(driver, pool, name string) string { return driver + "/" + pool + 
 
 type gpu struct {
 	id    string // pool/counter set
+	node  string
 	model *geometry.Model
 }
 
@@ -55,6 +56,7 @@ func newInventory(resourceSlices []resourceapi.ResourceSlice, driver string) (*i
 	}
 	var found []published
 	profiles := map[string]map[string]bool{}
+	nodes := map[string]string{}
 	for _, s := range resourceSlices {
 		if s.Spec.Driver != driver || s.Spec.NodeName == nil || s.Spec.Pool.Generation < generation[s.Spec.Pool.Name] {
 			continue
@@ -77,6 +79,7 @@ func newInventory(resourceSlices []resourceapi.ResourceSlice, driver string) (*i
 			if profiles[id] == nil {
 				profiles[id] = map[string]bool{}
 			}
+			nodes[id] = *s.Spec.NodeName
 			profiles[id][p] = true
 			found = append(found, published{&device{driver: driver, pool: s.Spec.Pool.Name, name: d.Name, node: *s.Spec.NodeName}, id, p, mem})
 		}
@@ -92,7 +95,7 @@ func newInventory(resourceSlices []resourceapi.ResourceSlice, driver string) (*i
 			continue
 		}
 		index[id] = len(inv.gpus)
-		inv.gpus = append(inv.gpus, gpu{id, m})
+		inv.gpus = append(inv.gpus, gpu{id, nodes[id], m})
 	}
 	for _, f := range found {
 		g, ok := index[f.gpu]

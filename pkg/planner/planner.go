@@ -37,7 +37,10 @@ type Request struct {
 	MinSM    int
 	Class    Class
 	Waiting  float64 // seconds since it was queued
+	Only     []bool  // if not nil, the GPUs the request may use
 }
+
+func (r Request) allowed(g int) bool { return r.Only == nil || g < len(r.Only) && r.Only[g] }
 
 type Instance struct {
 	Profile  int
@@ -92,6 +95,9 @@ func Place(states []geometry.State, models []*geometry.Model, r Request, pol Pol
 	var bestScore [2]float64
 	found := false
 	for g, s := range states {
+		if !r.allowed(g) {
+			continue
+		}
 		m := models[g]
 		for _, p := range m.Candidates(r.MemoryGB, r.MinSM) {
 			pr := m.Profiles[p]
@@ -192,7 +198,7 @@ func (cfg Replan) Plan(c Cluster, queue []Request) []Assignment {
 	for _, i := range order {
 		r := queue[i]
 		k := key{r.MemoryGB, r.MinSM}
-		if e, ok := failed[k]; ok && e == epoch {
+		if e, ok := failed[k]; ok && e == epoch && r.Only == nil {
 			continue
 		}
 		if p, ok := Place(states, models, r, cfg.Policy, avoid); ok {
@@ -204,7 +210,9 @@ func (cfg Replan) Plan(c Cluster, queue []Request) []Assignment {
 			epoch++
 			continue
 		}
-		failed[k] = epoch
+		if r.Only == nil {
+			failed[k] = epoch
+		}
 		if !reserved && cfg.ReserveAfter > 0 && r.Waiting >= cfg.ReserveAfter {
 			if g, mask, ok := reserve(c, r); ok {
 				if avoid == nil {
@@ -236,6 +244,9 @@ func reservedMasks(c Cluster) []uint8 {
 func reserve(c Cluster, r Request) (int, uint8, bool) {
 	bestG, bestMask, bestUsed := 0, uint8(0), -1
 	for g, gpu := range c {
+		if !r.allowed(g) {
+			continue
+		}
 		m := gpu.Model
 		for _, p := range m.Candidates(r.MemoryGB, r.MinSM) {
 			pr := m.Profiles[p]

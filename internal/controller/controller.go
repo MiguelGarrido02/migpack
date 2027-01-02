@@ -18,6 +18,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	corev1helpers "k8s.io/component-helpers/scheduling/corev1"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 
 	"github.com/MiguelGarrido02/migpack/pkg/planner"
@@ -61,6 +64,7 @@ type State struct {
 	Slices  []resourceapi.ResourceSlice
 	Claims  []resourceapi.ResourceClaim
 	Pods    []corev1.Pod
+	Nodes   []corev1.Node
 	Classes []resourceapi.DeviceClass
 }
 
@@ -109,6 +113,9 @@ func (c *Controller) Reconcile(ctx context.Context, st State) error {
 			continue
 		}
 		q, err := c.queued(pod, claims, now)
+		if err == nil {
+			q.req.Only, err = eligible(pod, inv, st.Nodes)
+		}
 		c.note(key(pod), errString(err))
 		if err != nil {
 			continue
@@ -135,6 +142,9 @@ func (c *Controller) Reconcile(ctx context.Context, st State) error {
 			queue = append(queue, q)
 		case d == nil:
 			c.note(key(q.pod), "target "+t+" is gone; queueing again")
+			queue = append(queue, q)
+		case !q.req.Only[d.at.GPU]:
+			c.note(key(q.pod), "target "+t+" is on a node the pod can no longer run on; queueing again")
 			queue = append(queue, q)
 		case inv.gpus[d.at.GPU].model.Fits(cluster[d.at.GPU].State, d.at.Profile, d.at.Start):
 			errs = append(errs, c.allocate(ctx, cluster, q, d, st.Classes))
@@ -422,6 +432,35 @@ func (c *Controller) defrag(ctx context.Context, inv *inventory, pod *corev1.Pod
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// eligible marks the GPUs on nodes the pod could be scheduled to, by its node selector,
+// required node affinity and tolerations; kube-scheduler would undo an allocation elsewhere.
+func eligible(pod *corev1.Pod, inv *inventory, nodes []corev1.Node) ([]bool, error) {
+	fits := map[string]bool{}
+	affinity := nodeaffinity.GetRequiredNodeAffinity(pod)
+	for i := range nodes {
+		n := &nodes[i]
+		taints := n.Spec.Taints
+		if n.Spec.Unschedulable {
+			taints = append(slices.Clip(taints), corev1.Taint{Key: corev1.TaintNodeUnschedulable, Effect: corev1.TaintEffectNoSchedule})
+		}
+		_, untolerated := corev1helpers.FindMatchingUntoleratedTaint(klog.Background(), taints, pod.Spec.Tolerations, func(t *corev1.Taint) bool {
+			return t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute
+		}, false)
+		ok, _ := affinity.Match(n)
+		fits[n.Name] = ok && !untolerated && n.DeletionTimestamp == nil
+	}
+	only := make([]bool, len(inv.gpus))
+	any := false
+	for g, gpu := range inv.gpus {
+		only[g] = fits[gpu.node]
+		any = any || only[g]
+	}
+	if !any {
+		return nil, errors.New("no node with MIG devices accepts the pod (node selector, affinity or taints)")
+	}
+	return only, nil
 }
 
 func request(pod *corev1.Pod) (planner.Request, error) {

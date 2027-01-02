@@ -103,7 +103,7 @@ func objects(node string, jobs []job) []runtime.Object {
 		}
 		objs = append(objs, pod, claim)
 	}
-	return append(objs, h100Slice(node, 1))
+	return append(objs, h100Slice(node, 1), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}})
 }
 
 func newController(objs ...runtime.Object) (*Controller, *fake.Clientset) {
@@ -126,7 +126,8 @@ func current(t *testing.T, client *fake.Clientset) State {
 	}
 	claims, _ := client.ResourceV1().ResourceClaims("").List(ctx, metav1.ListOptions{})
 	rs, _ := client.ResourceV1().ResourceSlices().List(ctx, metav1.ListOptions{})
-	return State{Pods: pods.Items, Claims: claims.Items, Slices: rs.Items}
+	nodes, _ := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	return State{Pods: pods.Items, Claims: claims.Items, Slices: rs.Items, Nodes: nodes.Items}
 }
 
 func allocated(t *testing.T, client *fake.Clientset) map[string]string {
@@ -286,5 +287,44 @@ func TestReconcileDefragmentsForAStarvingJob(t *testing.T) {
 		if p.Name == "big" && (gated(&p) || p.Annotations[AnnTarget] != "") {
 			t.Errorf("big not released: %v", p.Annotations)
 		}
+	}
+}
+
+// kube-scheduler undoes an allocation on a node the pod cannot run on, so migpack must not
+// make one: n1 is tainted and n2 is not, and the pods say which they accept.
+func TestReconcileOnlyUsesNodesThePodAccepts(t *testing.T) {
+	objs := objects("n1", []job{{name: "plain", gb: "80"}, {name: "tolerant", gb: "80"}, {name: "picky", gb: "80"}})
+	objs = append(objs, h100Slice("n2", 1), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n2", Labels: map[string]string{"zone": "b"}}})
+	for _, o := range objs {
+		switch o := o.(type) {
+		case *corev1.Node:
+			if o.Name == "n1" {
+				o.Spec.Taints = []corev1.Taint{{Key: "gpu", Effect: corev1.TaintEffectNoSchedule}}
+			}
+		case *corev1.Pod:
+			switch o.Name {
+			case "tolerant":
+				o.Spec.Tolerations = []corev1.Toleration{{Key: "gpu", Operator: corev1.TolerationOpExists}}
+			case "picky":
+				o.Spec.NodeSelector = map[string]string{"zone": "c"}
+			}
+		}
+	}
+	c, client := newController(objs...)
+	if err := c.Reconcile(context.Background(), current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	got := allocated(t, client)
+	claims := map[string]string{}
+	for _, cl := range current(t, client).Claims {
+		if a := cl.Status.Allocation; a != nil {
+			claims[cl.Name] = a.Devices.Results[0].Pool
+		}
+	}
+	if claims["plain"] != "n2" || claims["tolerant"] != "n1" || got["picky"] != "" {
+		t.Errorf("%v", claims)
+	}
+	if !strings.Contains(c.noted["ns/picky"], "no node") {
+		t.Errorf("%v", c.noted)
 	}
 }
