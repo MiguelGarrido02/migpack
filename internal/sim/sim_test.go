@@ -86,6 +86,7 @@ func TestConfigValidation(t *testing.T) {
 		{Cluster: []Pool{{"h100", 1}}, Placement: "worst"},
 		{Cluster: []Pool{{"h100", 1}}, Costs: Costs{Create: -1}},
 		{Cluster: []Pool{{"h100", 1}}, Costs: Costs{Destroy: math.NaN()}},
+		{Cluster: []Pool{{"h100", 1}}, Defrag: Defrag{After: 1}},
 	}
 	for _, c := range bad {
 		if _, err := Run(c, nil); err == nil {
@@ -154,5 +155,79 @@ func TestJobsFromFile(t *testing.T) {
 	cfg.Workload.Synthetic = &trace.Synthetic{}
 	if _, err := cfg.Jobs(dir); err == nil || !strings.Contains(err.Error(), "exactly one") {
 		t.Errorf("both sources: %v", err)
+	}
+}
+
+// A whole-GPU job arrives behind a stream of small preemptible ones. L3 evicts them.
+func TestDefragStartsTheStarvingJob(t *testing.T) {
+	var jobs []trace.Job
+	for i := range 7 {
+		jobs = append(jobs, trace.Job{ID: string(rune('a' + i)), Arrival: float64(i), Duration: 1000, MemoryGB: 10, Class: 1, Checkpoint: 100})
+	}
+	jobs = append(jobs, trace.Job{ID: "big", Arrival: 10, Duration: 50, MemoryGB: 80})
+	cfg := h100s(1)
+	cfg.Costs = Costs{Restart: 5}
+	base := run(t, cfg, jobs)
+	cfg.Defrag = Defrag{After: 60, MaxMoves: 1, Evict: true}
+	r := run(t, cfg, jobs)
+	if base.Defrags != 0 || r.Defrags != 1 || r.Preemptions != 7 || r.Requeues != 7 || r.Completed != 8 {
+		t.Fatalf("base %+v\ndefrag %+v", base, r)
+	}
+	if r.WaitBySize["8/8"].Max != 60 || base.WaitBySize["8/8"].Max <= 900 {
+		t.Errorf("big job waited %v with L3, %v without", r.WaitBySize["8/8"].Max, base.WaitBySize["8/8"].Max)
+	}
+	// Each small job had run 60-ish seconds, under its 100 s checkpoint interval: all of it is lost.
+	if r.LostWork != 10*(70+69+68+67+66+65+64) {
+		t.Errorf("lost work %v", r.LostWork)
+	}
+}
+
+// GPU 1 holds small (movable) and b; GPU 0 is full apart from a 1g hole. half fits GPU 1 only
+// once small moves into that hole.
+func TestDefragMigratesWithoutLosingWork(t *testing.T) {
+	jobs := []trace.Job{
+		{ID: "filler", Duration: 3, MemoryGB: 80},
+		{ID: "small", Arrival: 1, Duration: 1000, MemoryGB: 10, Class: 2},
+		{ID: "b", Arrival: 2, Duration: 100, MemoryGB: 40},
+		{ID: "a", Arrival: 10, Duration: 100, MemoryGB: 40},
+		{ID: "p1", Arrival: 11, Duration: 100, MemoryGB: 10},
+		{ID: "p2", Arrival: 12, Duration: 100, MemoryGB: 10},
+		{ID: "half", Arrival: 13, Duration: 10, MemoryGB: 40},
+	}
+	cfg := h100s(2)
+	cfg.Costs = Costs{MoveGBps: 10, Create: 3}
+	cfg.Defrag = Defrag{After: 5, MaxMoves: 1}
+	r := run(t, cfg, jobs)
+	if r.Migrations != 1 || r.Preemptions+r.Requeues != 0 || r.LostWork != 0 || r.MoveCost != 40 || r.Completed != 7 {
+		t.Fatalf("%+v", r)
+	}
+	// Moved at t=18 after 14 s of work, small resumes at 18 + max(1, 3) + 1 and ends at 1008.
+	if !near(r.JCT.Max, 1007) || r.WaitBySize["4/8"].Max != 6 {
+		t.Errorf("jct %+v wait %+v", r.JCT, r.WaitBySize["4/8"])
+	}
+}
+
+func TestDefragRandomInvariants(t *testing.T) {
+	for seed := range uint64(20) {
+		cfg := synthetic(seed, 1.1)
+		cfg.Workload.Synthetic.Classes = map[string]float64{"pinned": 1, "preemptible": 1, "migratable": 1}
+		cfg.Workload.Synthetic.Checkpoint = 300
+		cfg.Costs = Costs{Create: 2, Destroy: 1, MoveGBps: 2, Restart: 30}
+		cfg.Defrag = Defrag{After: 600, Cooldown: float64(seed * 10), MaxMoves: 1 + int(seed%3), Evict: seed%2 == 0}
+		cfg.Placement = []string{"firstfit", "bestfit", "minfrag", "maxreach"}[seed%4]
+		jobs, err := cfg.Jobs("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := run(t, cfg, jobs)
+		if r.Completed != r.Jobs || r.UsefulUtil > r.AllocUtil || r.AllocUtil > 1 {
+			t.Fatalf("seed %d: %+v", seed, r)
+		}
+		if r.MaxMoves > cfg.Defrag.MaxMoves {
+			t.Errorf("seed %d: a job moved %d times", seed, r.MaxMoves)
+		}
+		if again := run(t, cfg, jobs); !reflect.DeepEqual(r, again) {
+			t.Fatalf("seed %d: not deterministic", seed)
+		}
 	}
 }

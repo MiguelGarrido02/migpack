@@ -54,6 +54,7 @@ type GPU struct {
 	Model     *geometry.Model
 	State     geometry.State
 	Instances []Instance
+	Reserved  uint8 // memory slices promised to a request that L3 is making room for
 }
 
 type Cluster []GPU
@@ -184,7 +185,8 @@ func (cfg Replan) Plan(c Cluster, queue []Request) []Assignment {
 	}
 	failed := map[key]int{} // request shape -> epoch in which it last failed
 	epoch := 0
-	var avoid []uint8
+	avoid := reservedMasks(c)
+	reserved := false
 	var out []Assignment
 	for _, i := range order {
 		r := queue[i]
@@ -199,12 +201,28 @@ func (cfg Replan) Plan(c Cluster, queue []Request) []Assignment {
 			continue
 		}
 		failed[k] = epoch
-		if avoid == nil && cfg.ReserveAfter > 0 && r.Waiting >= cfg.ReserveAfter {
+		if !reserved && cfg.ReserveAfter > 0 && r.Waiting >= cfg.ReserveAfter {
 			if g, mask, ok := reserve(c, r); ok {
-				avoid = make([]uint8, len(c))
-				avoid[g] = mask
+				if avoid == nil {
+					avoid = make([]uint8, len(c))
+				}
+				avoid[g] |= mask
+				reserved = true
 				epoch++
 			}
+		}
+	}
+	return out
+}
+
+func reservedMasks(c Cluster) []uint8 {
+	var out []uint8
+	for i, g := range c {
+		if g.Reserved != 0 {
+			if out == nil {
+				out = make([]uint8, len(c))
+			}
+			out[i] = g.Reserved
 		}
 	}
 	return out
@@ -225,7 +243,7 @@ func reserve(c Cluster, r Request) (int, uint8, bool) {
 						freedSM += m.Profiles[in.Profile].SMSlices
 					}
 				}
-				if gpu.State.FreeSM()+freedSM < pr.SMSlices {
+				if gpu.State.FreeSM()+freedSM < pr.SMSlices || gpu.Reserved&mask != 0 {
 					continue
 				}
 				used := bits.OnesCount8(gpu.State.Mem & mask)
