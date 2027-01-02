@@ -256,3 +256,52 @@ func TestDefragRandomInvariants(t *testing.T) {
 		}
 	}
 }
+
+// (20.1 + 60) - 20.1 < 60 and (80.1 + 30.1) - 80.1 < 30.1 in floating point: the wake-ups at
+// those times must still find the thresholds crossed.
+func TestDefragWakesUpAtTheThreshold(t *testing.T) {
+	var jobs []trace.Job
+	for i := range 14 {
+		jobs = append(jobs, trace.Job{ID: string(rune('a' + i)), Arrival: float64(i), Duration: 1000, MemoryGB: 10, Class: 1, Checkpoint: 100})
+	}
+	jobs = append(jobs, trace.Job{ID: "big1", Arrival: 20.1, Duration: 50, MemoryGB: 80}, trace.Job{ID: "big2", Arrival: 20.1, Duration: 50, MemoryGB: 80})
+	cfg := h100s(2)
+	cfg.Defrag = Defrag{After: 60, Cooldown: 30.1, MaxMoves: 1, Evict: true}
+	r := run(t, cfg, jobs)
+	if w := r.WaitBySize["8/8"]; r.Defrags != 2 || !near(w.P50, 60) || !near(w.Max, 90.1) {
+		t.Errorf("defrags %d, whole-GPU waits %+v", r.Defrags, w)
+	}
+}
+
+// Over [0, 100] on 80 GB: a runs 11 s, is evicted without a checkpoint, and runs again from 61 s;
+// big runs from 11 s to 61 s. The first 11 s of a count as allocated but not as useful.
+func TestUsefulUtilExcludesLostWork(t *testing.T) {
+	jobs := []trace.Job{
+		{ID: "a", Duration: 1000, MemoryGB: 40, Class: 1},
+		{ID: "big", Arrival: 1, Duration: 50, MemoryGB: 80},
+		{ID: "c", Arrival: 100, Duration: 1, MemoryGB: 1},
+	}
+	cfg := h100s(1)
+	cfg.Defrag = Defrag{After: 10, MaxMoves: 1, Evict: true}
+	r := run(t, cfg, jobs)
+	if r.LostWork != 11*40 || !near(r.UsefulUtil, (50*80+39*40)/8000.0) || !near(r.AllocUtil, (11*40+50*80+39*40)/8000.0) {
+		t.Errorf("lost %v useful %v alloc %v", r.LostWork, r.UsefulUtil, r.AllocUtil)
+	}
+}
+
+// m is evicted at 11 s and its 400 s checkpoint is written by 411 s. GPU 1 frees at 30 s, but the
+// restore can only start once the checkpoint exists: m ends at 411 + 400 + 9989 s.
+func TestRestoreWaitsForTheCheckpoint(t *testing.T) {
+	jobs := []trace.Job{
+		{ID: "m", Duration: 10000, MemoryGB: 40, Class: 2},
+		{ID: "x", Duration: 30, MemoryGB: 80},
+		{ID: "big", Arrival: 1, Duration: 50, MemoryGB: 80},
+	}
+	cfg := h100s(2)
+	cfg.Costs = Costs{MoveGBps: 0.1}
+	cfg.Defrag = Defrag{After: 10, MaxMoves: 1, Evict: true}
+	r := run(t, cfg, jobs)
+	if r.Requeues != 1 || !near(r.Makespan, 10800) {
+		t.Errorf("requeues %d, makespan %v", r.Requeues, r.Makespan)
+	}
+}

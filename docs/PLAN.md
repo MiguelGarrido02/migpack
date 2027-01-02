@@ -245,11 +245,11 @@ helps mixed clusters, and Phase 2 targets large-job wait. See
 **Gate B.** If L3 pays off only under costs that nothing plausible reaches, drop migration and
 keep preemption.
 
-**Outcome: met.** Compaction halves the p95 wait of whole-GPU jobs at every cost swept,
-including 0.1 GB/s migration and preemption without checkpoints. Preemption with checkpoints
-matches migration, so Phase 3 acts on preemptible jobs first. L2 reservations and evicting jobs
-back to the queue trade median for tail wait and stay off by default; the warm pool is dropped
-because the DRA driver owns instance lifetime. See
+**Outcome: met.** Compaction cuts the p95 wait of whole-GPU jobs by 40–60% at every cost swept,
+including 0.1 GB/s migration and preemption without checkpoints, for a few minutes more median
+wait. Preemption with checkpoints matches migration, so Phase 3 acts on preemptible jobs first.
+L2 reservations and evicting jobs back to the queue trade much more median for tail wait and
+stay off by default; the warm pool is dropped because the DRA driver owns instance lifetime. See
 [experiments/002-l2-replan](../experiments/002-l2-replan/README.md) and
 [experiments/003-l3-defragment](../experiments/003-l3-defragment/README.md).
 

@@ -94,12 +94,17 @@ func Place(states []geometry.State, models []*geometry.Model, r Request, pol Pol
 	var best Placement
 	var bestScore [2]float64
 	found := false
+	var last *geometry.Model
+	var cands []int
 	for g, s := range states {
 		if !r.allowed(g) {
 			continue
 		}
 		m := models[g]
-		for _, p := range m.Candidates(r.MemoryGB, r.MinSM) {
+		if m != last {
+			last, cands = m, m.Candidates(r.MemoryGB, r.MinSM)
+		}
+		for _, p := range cands {
 			pr := m.Profiles[p]
 			for _, st := range pr.Starts {
 				if !m.Fits(s, p, st) || (avoid != nil && avoid[g]&pr.Mask(st) != 0) {

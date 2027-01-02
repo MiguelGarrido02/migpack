@@ -61,7 +61,7 @@ type Result struct {
 	Jobs        int                        `json:"jobs"`
 	Completed   int                        `json:"completed"`
 	Rejected    int                        `json:"rejected"`
-	UsefulUtil  float64                    `json:"usefulUtil"` // requested GB·s of running jobs / capacity GB·s
+	UsefulUtil  float64                    `json:"usefulUtil"` // requested GB·s of running jobs, less lost work / capacity GB·s
 	AllocUtil   float64                    `json:"allocUtil"`  // GB·s of existing instances / capacity GB·s
 	Frag        float64                    `json:"frag"`       // time-weighted mean FragCost
 	Wait        metrics.Summary            `json:"wait"`
@@ -199,6 +199,7 @@ type job struct {
 	finished float64
 	complete bool
 	startup  float64 // restart or restore time added to its next start
+	dumped   float64 // when its checkpoint is written; a restore cannot start before
 	moves    int
 }
 
@@ -291,7 +292,7 @@ func simulate(cfg Config, jobs []trace.Job, check func(*engine)) (Result, error)
 		if !finite(j.Arrival) || !finite(j.Duration) || !finite(j.MemoryGB) || j.Duration < 0 || j.MemoryGB < 0 {
 			return Result{}, fmt.Errorf("job %s: arrival, duration and memory must be finite, duration and memory not negative", j.ID)
 		}
-		e.jobs[i] = job{Job: j}
+		e.jobs[i] = job{Job: j, dumped: math.Inf(-1)}
 		e.push(event{t: j.Arrival, kind: arrive, job: i})
 	}
 	if n := len(jobs); n > 0 {
@@ -493,12 +494,12 @@ func (e *engine) armTick() {
 // defrag runs L3 for the oldest request that has waited long enough.
 func (e *engine) defrag() {
 	d := e.cfg.Defrag
-	if d.After <= 0 || e.now-e.lastDefrag < d.Cooldown {
+	if d.After <= 0 || e.now < e.lastDefrag+d.Cooldown {
 		return
 	}
 	for qi, ji := range e.queue {
 		j := &e.jobs[ji]
-		if e.now-j.queuedAt < d.After {
+		if e.now < j.queuedAt+d.After {
 			continue
 		}
 		k := e.cfg.Costs
@@ -549,7 +550,7 @@ func (e *engine) apply(plan planner.MovePlan) {
 			e.push(event{t: e.now + k.Create + k.Restart, kind: ready, job: ji, version: j.version})
 		case j.Class == planner.Migratable:
 			secs := j.MemoryGB / k.MoveGBps
-			j.done, j.startup = progress, secs
+			j.done, j.startup, j.dumped = progress, secs, e.now+secs
 			e.releaseAfter(mv.GPU, in, secs)
 			e.requeue(ji)
 			e.res.Migrations++
@@ -566,6 +567,9 @@ func (e *engine) preempt(j *job, progress float64) {
 	l := lost(j, progress)
 	j.done = progress - l
 	e.res.LostWork += l * j.MemoryGB
+	if dt := min(e.now, e.end) - max(e.now-l, e.begin); dt > 0 {
+		e.usefulGBs -= dt * j.MemoryGB // the lost work was not useful after all
+	}
 	e.res.Preemptions++
 }
 
@@ -584,7 +588,7 @@ func (e *engine) start(ji int, p planner.Placement) {
 	}
 	j.waited += e.now - j.queuedAt
 	e.place(ji, p)
-	e.push(event{t: e.now + e.cfg.Costs.Create + j.startup, kind: ready, job: ji, version: j.version})
+	e.push(event{t: max(e.now+e.cfg.Costs.Create, j.dumped) + j.startup, kind: ready, job: ji, version: j.version})
 	j.startup = 0
 }
 

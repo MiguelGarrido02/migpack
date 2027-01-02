@@ -98,15 +98,18 @@ func (d Defrag) clear(c Cluster, states []geometry.State, models []*geometry.Mod
 		return gpu.Model.Profiles[gpu.Instances[b].Profile].MemSlices - gpu.Model.Profiles[gpu.Instances[a].Profile].MemSlices
 	})
 
-	work := slices.Clone(states)
+	freed := states[g]
 	for _, i := range idx {
 		in := gpu.Instances[i]
-		work[g] = work[g].Without(gpu.Model.Profiles[in.Profile], in.Start)
+		freed = freed.Without(gpu.Model.Profiles[in.Profile], in.Start)
 	}
-	if !gpu.Model.Fits(work[g], t.Profile, t.Start) {
+	if !gpu.Model.Fits(freed, t.Profile, t.Start) {
 		return MovePlan{}, false
 	}
-	work[g] = work[g].With(target, t.Start)
+	// Destinations are created while the jobs in the way still hold their slices, and must leave
+	// room for the target once those are gone.
+	work := slices.Clone(states)
+	work[g] = geometry.State{Mem: states[g].Mem | mask, SM: freed.SM + max(states[g].SM-freed.SM, uint8(target.SMSlices))}
 
 	plan := MovePlan{Target: t}
 	evicted := 0.0
