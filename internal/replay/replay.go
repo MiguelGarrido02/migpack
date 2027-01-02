@@ -206,7 +206,7 @@ func (r Config) submit(ctx context.Context, rn *run, tmpl string, now float64) e
 }
 
 func (r Config) delete(ctx context.Context, pod string) error {
-	err := r.Client.CoreV1().Pods(r.Namespace).Delete(ctx, pod, metav1.DeleteOptions{GracePeriodSeconds: ptr.To[int64](0)})
+	err := r.Client.CoreV1().Pods(r.Namespace).Delete(ctx, pod, metav1.DeleteOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}

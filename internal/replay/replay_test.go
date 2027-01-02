@@ -10,6 +10,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/utils/ptr"
 
 	"github.com/MiguelGarrido02/migpack/internal/controller"
 	"github.com/MiguelGarrido02/migpack/internal/trace"
@@ -70,6 +72,12 @@ func TestRunsEachJobForItsDurationAndRecreatesEvictedOnes(t *testing.T) {
 	cms, _ := c.CoreV1().ConfigMaps("default").List(ctx, metav1.ListOptions{})
 	if len(pods.Items)+len(cms.Items) != 0 {
 		t.Errorf("left %d pods and %d config maps", len(pods.Items), len(cms.Items))
+	}
+	// A forced deletion would free the claim before the kubelet has unprepared the device.
+	for _, a := range c.Actions() {
+		if d, ok := a.(k8stesting.DeleteAction); ok && a.GetResource().Resource == "pods" && ptr.Deref(d.GetDeleteOptions().GracePeriodSeconds, -1) == 0 {
+			t.Fatalf("%s deleted with no grace period", d.GetName())
+		}
 	}
 	if _, err := c.ResourceV1().ResourceClaimTemplates("default").Get(ctx, "migpack-mig.nvidia.com", metav1.GetOptions{}); err != nil {
 		t.Error(err)
