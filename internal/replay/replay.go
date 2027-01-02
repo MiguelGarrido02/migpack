@@ -55,7 +55,7 @@ type run struct {
 	pod      string
 	attempt  int
 	left     float64   // trace seconds of work
-	queuedAt float64   // trace time the current pod was created
+	queuedAt float64   // trace time the job arrived or was evicted
 	since    time.Time // when the current pod was first seen running
 	deleting bool
 	out      Outcome
@@ -87,7 +87,7 @@ func (r Config) Run(ctx context.Context, jobs []trace.Job, emit func(Outcome)) e
 				return err
 			}
 			rn.owner = metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: cm.Name, UID: cm.UID, Controller: ptr.To(true)}
-			if err := r.submit(ctx, rn, tmpl, at(now)); err != nil {
+			if err := r.submit(ctx, rn, tmpl, rn.job.Arrival); err != nil {
 				return err
 			}
 			runs[next] = rn

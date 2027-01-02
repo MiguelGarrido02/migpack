@@ -59,9 +59,13 @@ func TestRunsEachJobForItsDurationAndRecreatesEvictedOnes(t *testing.T) {
 	if len(got) != 2 || got[0].ID != "a" || got[1].ID != "b" || got[0].Restarts != 0 || got[1].Restarts != 1 {
 		t.Fatalf("%+v", got)
 	}
+	// As in migpack-sim, a job waits from its arrival, not from when its pod was created.
+	if a := got[0]; a.Wait != a.Started-a.Arrival {
+		t.Errorf("a waited %v, but started %v after arriving", a.Wait, a.Started-a.Arrival)
+	}
 	// b ran about 6 trace seconds before the eviction, kept the 4 up to its checkpoint, and
 	// ran its remaining 16 after.
-	if ran := got[1].Finished - got[1].Started - got[1].Wait; ran < 20 || ran > 25 {
+	if ran := got[1].Finished - got[1].Arrival - got[1].Wait; ran < 20 || ran > 25 {
 		t.Errorf("b ran %.1f trace seconds in all", ran)
 	}
 	if took := time.Since(begin); took > 2*time.Second {
