@@ -265,6 +265,18 @@ stay off by default; the warm pool is dropped because the DRA driver owns instan
 
 **Exit:** the end-to-end suite is green in CI on the simulated cluster.
 
+**Outcome: met.** The controller allocates each claim to the exact device the planner chose
+([ADR 0004](adr/0004-pin-by-allocating-the-claim.md)), and on a kind cluster with gpu-sim's
+H100s a random sequence of arrivals and deletions leaves exactly the placements the planner
+computes. L3 runs as the simulator measured it: preemptible pods are evicted and each
+replacement gets the destination the plan kept for it. Only migpack allocates MIG claims, so
+kube-scheduler cannot double-book a device, and a pod whose allocation kube-scheduler undoes
+is placed again on another node. With Kueue, migpack places a pod once Kueue admits it.
+
+Left for later: migratable jobs are not moved (no checkpoint mechanism yet), only the oldest
+starving request gets L3, moves of a job evicted back to the queue are not counted, and L3's
+kept destinations live in the controller's memory.
+
 ### Phase 4 — Hardware validation · first spend, time-boxed
 
 One MIG-capable GPU with root access, rented by the hour. H100 80GB is preferred, because its

@@ -465,3 +465,87 @@ func TestReconcileDropsATargetThatStaysHeld(t *testing.T) {
 		t.Errorf("evicted %v on the retry", e)
 	}
 }
+
+// kube-scheduler deallocates a claim when the pod cannot run on the chosen node; migpack places
+// the pod again, elsewhere.
+func TestReconcileTakesBackPodsTheSchedulerRefused(t *testing.T) {
+	objs := append(objects("n1", []job{{name: "a", gb: "80"}}), h100Slice("n2", 1), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n2"}})
+	c, client := newController(objs...)
+	ctx := context.Background()
+	pools := map[string]bool{}
+	for round := range 3 {
+		if err := c.Reconcile(ctx, current(t, client)); err != nil {
+			t.Fatal(err)
+		}
+		cl, _ := client.ResourceV1().ResourceClaims("ns").Get(ctx, "a", metav1.GetOptions{})
+		if cl.Status.Allocation == nil {
+			t.Fatalf("round %d: not placed", round)
+		}
+		pools[cl.Status.Allocation.Devices.Results[0].Pool] = true
+		cl.Status.Allocation, cl.Status.ReservedFor, cl.ResourceVersion = nil, nil, fmt.Sprint(round+1)
+		if err := client.Tracker().Update(resourceapi.SchemeGroupVersion.WithResource("resourceclaims"), cl, "ns"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(pools) != 2 {
+		t.Errorf("placed on %v, want both nodes", pools)
+	}
+}
+
+// A job L3 moves out of the way gets, once recreated, the destination the plan chose for it,
+// even when an older request could use it.
+func TestReconcileKeepsDestinationsForReplacements(t *testing.T) {
+	jobs := []job{{name: "q0", gb: "5", running: true, device: "gpu-1-mig-1g10gb-0"}, {name: "q4", gb: "5", running: true, device: "gpu-1-mig-1g10gb-4"}}
+	for i := range 7 {
+		class := "preemptible"
+		if i > 3 {
+			class = "pinned"
+		}
+		jobs = append(jobs, job{name: fmt.Sprintf("s%d", i), gb: "5", class: class, running: true, age: time.Hour, device: fmt.Sprintf("gpu-0-mig-1g10gb-%d", i)})
+	}
+	jobs = append(jobs, job{name: "big", gb: "40", age: 10 * time.Minute})
+	objs := objects("n1", jobs)
+	objs[len(objs)-2] = h100Slice("n1", 2)
+	c, client := newController(objs...)
+	c.DefragAfter, c.Cooldown = 5*time.Minute, time.Minute
+	c.Defrag = planner.Defrag{MaxMoves: 2, Costs: planner.Costs{Restart: 60}}
+	ctx := context.Background()
+	if err := c.Reconcile(ctx, current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	if ev := evictions(client); len(ev) != 4 {
+		t.Fatalf("evicted %v", ev)
+	}
+	var kept []string
+	for _, ks := range c.kept {
+		for _, k := range ks {
+			kept = append(kept, k.device)
+		}
+	}
+	want := c.kept["job-uid-s0"][0].device
+
+	// s0 is recreated; an older 5 GB request must not take what is kept for the others.
+	fresh := objects("n1", []job{{name: "x", gb: "5", age: time.Minute}, {name: "s0-new", gb: "5", class: "preemptible"}})
+	fresh[2].(*corev1.Pod).OwnerReferences = current(t, client).Pods[slices.IndexFunc(current(t, client).Pods, func(p corev1.Pod) bool { return p.Name == "s0" })].OwnerReferences
+	_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "ns", "s0")
+	_ = client.Tracker().Delete(resourceapi.SchemeGroupVersion.WithResource("resourceclaims"), "ns", "s0")
+	for _, o := range fresh[:4] {
+		if err := client.Tracker().Add(o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.Reconcile(ctx, current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	got := allocated(t, client)
+	if deviceKey(driver, "n1", got["s0-new"]) != want {
+		t.Errorf("s0-new got %s, want %s", got["s0-new"], want)
+	}
+	if got["x"] == "" || slices.Contains(kept, deviceKey(driver, "n1", got["x"])) {
+		t.Errorf("x got %q, kept %v", got["x"], kept)
+	}
+	p, _ := client.CoreV1().Pods("ns").Get(ctx, "s0-new", metav1.GetOptions{})
+	if p.Annotations[AnnMoves] != "1" {
+		t.Errorf("moves: %v", p.Annotations)
+	}
+}

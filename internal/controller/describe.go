@@ -48,7 +48,7 @@ func Describe(w io.Writer, st State, driver string, now time.Time) error {
 
 	var pods []*corev1.Pod
 	for i := range st.Pods {
-		if p := &st.Pods[i]; gated(p) && p.DeletionTimestamp == nil {
+		if p := &st.Pods[i]; managed(p) {
 			pods = append(pods, p)
 		}
 	}

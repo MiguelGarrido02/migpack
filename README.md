@@ -45,7 +45,9 @@ go run ./cmd/migpack status
 ```
 
 Any pod annotated `migpack.io/memory: "18"` with a claim from the MIG device class is placed
-the same way. `go run ./cmd/migpack-sim run experiments/001-l1-placement/experiment.yaml` runs a
+the same way; only migpack allocates such claims. With Kueue, map the class to a quota
+resource (`resources.deviceClassMappings` in its configuration) and submit with `-queue`:
+migpack places a pod once Kueue admits it. `go run ./cmd/migpack-sim run experiments/001-l1-placement/experiment.yaml` runs a
 simulation.
 
 ## Documentation
