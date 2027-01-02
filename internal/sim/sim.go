@@ -234,7 +234,10 @@ func (e *engine) push(ev event) {
 }
 
 // Run simulates jobs, which must be sorted by arrival, on the configured cluster.
-func Run(cfg Config, jobs []trace.Job) (Result, error) {
+func Run(cfg Config, jobs []trace.Job) (Result, error) { return simulate(cfg, jobs, nil) }
+
+// simulate calls check, if not nil, after every step; tests use it to assert invariants.
+func simulate(cfg Config, jobs []trace.Job, check func(*engine)) (Result, error) {
 	cl, err := cfg.build()
 	if err != nil {
 		return Result{}, err
@@ -267,6 +270,9 @@ func Run(cfg Config, jobs []trace.Job) (Result, error) {
 			e.res.Events++
 		}
 		e.schedule()
+		if check != nil {
+			check(e)
+		}
 	}
 	return e.result(), nil
 }
