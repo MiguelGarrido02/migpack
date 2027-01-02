@@ -257,14 +257,20 @@ func TestReconcileOnAStaleCacheDoesNotDoubleBook(t *testing.T) {
 }
 
 func TestReconcileSkipsPodsItCannotPlan(t *testing.T) {
-	c, client := newController(objects("n1", []job{{name: "bad", gb: "lots"}, {name: "huge", gb: "81"}, {name: "ok", gb: "5"}})...)
+	objs := objects("n1", []job{{name: "bad", gb: "lots"}, {name: "huge", gb: "81"}, {name: "picky", gb: "5"}, {name: "ok", gb: "5"}})
+	for _, o := range objs {
+		if cl, ok := o.(*resourceapi.ResourceClaim); ok && cl.Name == "picky" {
+			cl.Spec.Devices.Requests[0].Exactly.Selectors = []resourceapi.DeviceSelector{{CEL: &resourceapi.CELDeviceSelector{Expression: `device.attributes["gpu.nvidia.com"].profile == "7g.80gb"`}}}
+		}
+	}
+	c, client := newController(objs...)
 	if err := c.Reconcile(context.Background(), current(t, client)); err != nil {
 		t.Fatal(err)
 	}
 	if got := allocated(t, client); len(got) != 1 || got["ok"] == "" {
 		t.Errorf("%v", got)
 	}
-	if !strings.Contains(c.noted["ns/bad"], "not a positive number") {
+	if !strings.Contains(c.noted["ns/bad"], "not a positive number") || !strings.Contains(c.noted["ns/picky"], "selectors") {
 		t.Errorf("%v", c.noted)
 	}
 }

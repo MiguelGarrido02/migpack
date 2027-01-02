@@ -331,6 +331,9 @@ func (c *Controller) queued(pod *corev1.Pod, claims map[string]*resourceapi.Reso
 		if e := rs[0].Exactly; e.AllocationMode == resourceapi.DeviceAllocationModeAll || e.Count > 1 {
 			return q, fmt.Errorf("claim %s asks for more than one device", cl.Name)
 		}
+		if len(rs[0].Exactly.Selectors) > 0 {
+			return q, fmt.Errorf("claim %s has selectors, which migpack does not evaluate", cl.Name)
+		}
 		if q.claim != nil {
 			return q, errors.New("more than one MIG claim")
 		}
