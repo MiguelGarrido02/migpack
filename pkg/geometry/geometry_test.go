@@ -211,3 +211,37 @@ func TestLookup(t *testing.T) {
 		t.Errorf("b200 capacity %v", got)
 	}
 }
+
+// NVIDIA's MIG user guide draws 19 valid A100-40GB layouts of 1g.5gb, 2g.10gb, 3g.20gb, 4g.20gb
+// and 7g.40gb, each one full; the model must allow exactly those.
+func TestA100HasNVIDIAsNineteenLayouts(t *testing.T) {
+	m := mustModel(t, "a100")
+	var cands []inst
+	for _, name := range []string{"1g.5gb", "2g.10gb", "3g.20gb", "4g.20gb", "7g.40gb"} {
+		p, _ := m.Profile(name)
+		for _, st := range m.Profiles[p].Starts {
+			cands = append(cands, inst{name, st})
+		}
+	}
+	n := 0
+	var walk func(i int, s State)
+	walk = func(i int, s State) {
+		if i == len(cands) {
+			for _, c := range cands {
+				if p, _ := m.Profile(c.profile); m.Fits(s, p, c.start) {
+					return
+				}
+			}
+			n++
+			return
+		}
+		walk(i+1, s)
+		if p, _ := m.Profile(cands[i].profile); m.Fits(s, p, cands[i].start) {
+			walk(i+1, s.With(m.Profiles[p], cands[i].start))
+		}
+	}
+	walk(0, State{})
+	if n != 19 {
+		t.Errorf("%d maximal layouts, NVIDIA documents 19", n)
+	}
+}

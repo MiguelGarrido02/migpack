@@ -12,11 +12,6 @@
 # Raw experiment output; each experiment commits only its summary
 /experiments/*/results/
 
-# Python analysis environment
-/analysis/.venv/
-__pycache__/
-.ipynb_checkpoints/
-
 # Editors and OS
 .DS_Store
 .idea/

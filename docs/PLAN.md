@@ -100,7 +100,6 @@ Candidates, each evaluated against first-fit:
 - **minimum fragmentation cost** — FragCost, from arXiv:2512.16099;
 - **maximum reachability** — the successor state from which the most complete configurations
   remain reachable, from MIGM (arXiv:2508.18556);
-- **lookahead** — weight placements by the recent distribution of request sizes.
 
 ### L2 — Replan (on release; nearly free)
 
@@ -159,8 +158,8 @@ type Planner interface {
 - It matches [gpu-sim](https://github.com/MiguelGarrido02/gpu-sim), whose MIG model this
   project starts from and whose simulated cluster it is tested on.
 
-**Python** only under `analysis/`, for plots over experiment results, managed with uv. No Go
-code depends on it, and no result is computed in it.
+Reports are markdown tables printed by `migpack-sim` from its own results, so no second
+language is needed.
 
 Tooling: Go 1.27; `gofmt` and `go vet` in CI; `make check` as the one local entry point;
 GitHub Actions, which is free for public repositories.
@@ -187,7 +186,6 @@ migpack/
 ├── configs/                  example clusters and policy configurations (Phase 1)
 ├── experiments/              one folder per experiment: config, README, summary (Phase 1)
 ├── traces/                   download scripts; the data is never committed (Phase 1)
-├── analysis/                 Python (uv) plots over experiment results  (Phase 1)
 ├── deploy/helm/migpack/      Helm chart                                 (Phase 3)
 ├── hack/                     developer scripts                          (Phase 3)
 ├── docs/
@@ -232,6 +230,11 @@ candidates on synthetic workloads and on one public trace.
 
 **Gate A.** If no L1 candidate beats first-fit by a meaningful margin — proposed: 5 points of
 useful memory utilisation, or a 20% lower p95 wait — re-scope before going further.
+
+**Outcome (January 2027): not met** on homogeneous clusters; rounding waste and large-job
+starvation dominate, not fragmentation. Re-scoped: best-fit minimises rounding waste, which
+helps mixed clusters, and Phase 2 targets large-job wait. See
+[experiments/001-l1-placement](../experiments/001-l1-placement/README.md).
 
 ### Phase 2 — L2 and L3 in simulation · €0
 
