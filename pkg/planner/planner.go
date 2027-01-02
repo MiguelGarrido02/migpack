@@ -157,6 +157,7 @@ type Assignment struct {
 }
 
 func (cfg Replan) Plan(c Cluster, queue []Request) []Assignment {
+	c = slices.Clone(c) // kept current, so that a reservation sees what this plan started
 	states := make([]geometry.State, len(c))
 	models := make([]*geometry.Model, len(c))
 	for i, g := range c {
@@ -194,6 +195,9 @@ func (cfg Replan) Plan(c Cluster, queue []Request) []Assignment {
 		}
 		if p, ok := Place(states, models, r, cfg.Policy, avoid); ok {
 			states[p.GPU] = states[p.GPU].With(models[p.GPU].Profiles[p.Profile], p.Start)
+			g := &c[p.GPU]
+			g.State = states[p.GPU]
+			g.Instances = append(slices.Clip(g.Instances), Instance{Profile: p.Profile, Start: p.Start, Job: r.ID, Class: r.Class, MemoryGB: r.MemoryGB, Busy: true})
 			out = append(out, Assignment{i, p})
 			epoch++
 			continue

@@ -163,6 +163,20 @@ func TestReplanReservesForStarvingRequest(t *testing.T) {
 	}
 }
 
+// The reservation must see what this plan has already started: once the older 40 GB request
+// fills half of GPU 0, GPU 1 is the one closest to free for the whole-GPU request.
+func TestReplanReservesAfterWhatItStarted(t *testing.T) {
+	c := cluster(t, "h100", []string{"1g.10gb@0"}, []string{"1g.10gb@0", "1g.10gb@1"})
+	queue := []Request{{ID: "half", MemoryGB: 40, Waiting: 200}, {ID: "big", MemoryGB: 80, Waiting: 100}, {ID: "small", MemoryGB: 5}}
+	got := (Replan{ReserveAfter: 50}).Plan(c, queue)
+	if len(got) != 2 || queue[got[0].Request].ID != "half" || got[0].GPU != 0 || got[1].GPU != 0 {
+		t.Errorf("want half and small on GPU 0, got %+v", got)
+	}
+	if len(c[0].Instances) != 1 {
+		t.Error("Plan changed the caller's cluster")
+	}
+}
+
 func TestParse(t *testing.T) {
 	for _, s := range []string{"firstfit", "bestfit", "minfrag", "maxreach"} {
 		if p, err := ParsePolicy(s); err != nil || p.String() != s {
