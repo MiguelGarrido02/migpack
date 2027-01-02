@@ -35,8 +35,8 @@ jobs:
           go-version-file: go.mod
       - name: kind
         run: |
-          curl -fsSLo /usr/local/bin/kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
-          chmod +x /usr/local/bin/kind
+          curl -fsSLo kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+          sudo install kind /usr/local/bin/kind
       - name: simulated cluster
         run: CLUSTER_NAME=migpack gpu-sim/hack/setup-cluster.sh gpu-sim/topologies/h100-mig.yaml
       - name: e2e tests
