@@ -23,6 +23,7 @@ import (
 const usage = `usage:
   migpack-sim run [-j workers] [-o results.jsonl] experiment.yaml
   migpack-sim trace alibaba-2023 [-gpu-memory GB] -o jobs.csv openb_pod_list.csv
+  migpack-sim trace synthetic -o jobs.csv experiment.yaml
 `
 
 func main() {
@@ -247,8 +248,8 @@ func commit() string {
 }
 
 func convert(args []string, stderr io.Writer) error {
-	if len(args) == 0 || args[0] != "alibaba-2023" {
-		return errors.New("trace: the only supported format is alibaba-2023")
+	if len(args) == 0 || args[0] != "alibaba-2023" && args[0] != "synthetic" {
+		return errors.New("trace: the formats are alibaba-2023 and synthetic")
 	}
 	fs := flag.NewFlagSet("trace", flag.ContinueOnError)
 	gpuMem := fs.Float64("gpu-memory", 32, "GB of the trace's GPUs; gpu_milli is a fraction of it")
@@ -259,12 +260,13 @@ func convert(args []string, stderr io.Writer) error {
 	if fs.NArg() != 1 || *out == "" {
 		return errors.New("trace needs -o and exactly one input file")
 	}
-	in, err := os.Open(fs.Arg(0))
-	if err != nil {
-		return err
+	var jobs []trace.Job
+	var err error
+	if args[0] == "synthetic" {
+		jobs, err = generated(fs.Arg(0))
+	} else {
+		jobs, err = alibaba(fs.Arg(0), *gpuMem, stderr)
 	}
-	defer in.Close()
-	jobs, stats, err := trace.ReadAlibaba2023(in, *gpuMem)
 	if err != nil {
 		return err
 	}
@@ -276,6 +278,35 @@ func convert(args []string, stderr io.Writer) error {
 		f.Close()
 		return err
 	}
-	fmt.Fprintf(stderr, "%+v\n", stats)
 	return f.Close()
+}
+
+func alibaba(path string, gpuMem float64, stderr io.Writer) ([]trace.Job, error) {
+	in, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer in.Close()
+	jobs, stats, err := trace.ReadAlibaba2023(in, gpuMem)
+	if err == nil {
+		fmt.Fprintf(stderr, "%+v\n", stats)
+	}
+	return jobs, err
+}
+
+// generated is the workload of the experiment's first run, with its first seed.
+func generated(path string) ([]trace.Job, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	x, err := sim.ParseExperiment(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	runs, err := x.Cases()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return runs[0].Config.Jobs(filepath.Dir(path))
 }

@@ -1,0 +1,102 @@
+package replay
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/MiguelGarrido02/migpack/internal/controller"
+	"github.com/MiguelGarrido02/migpack/internal/trace"
+	"github.com/MiguelGarrido02/migpack/pkg/planner"
+)
+
+// kubelet runs every pod it sees and evicts the first pod of job 1 once.
+func kubelet(ctx context.Context, t *testing.T, c *fake.Clientset, evicted *sync.Once) {
+	for ctx.Err() == nil {
+		pods, _ := c.CoreV1().Pods("default").List(ctx, metav1.ListOptions{})
+		for _, p := range pods.Items {
+			if p.Status.Phase == "" {
+				p.Status.Phase = corev1.PodRunning
+				if _, err := c.CoreV1().Pods("default").UpdateStatus(ctx, &p, metav1.UpdateOptions{}); err != nil {
+					t.Error(err)
+				}
+			} else if p.Name == "replay-00001-1" {
+				evicted.Do(func() {
+					time.Sleep(60 * time.Millisecond)
+					_ = c.CoreV1().Pods("default").Delete(ctx, p.Name, metav1.DeleteOptions{})
+				})
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestRunsEachJobForItsDurationAndRecreatesEvictedOnes(t *testing.T) {
+	c := fake.NewClientset()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	go kubelet(ctx, t, c, &once)
+
+	jobs := []trace.Job{
+		{ID: "a", Arrival: 0, Duration: 10, MemoryGB: 10, Class: planner.Pinned},
+		{ID: "b", Arrival: 5, Duration: 20, MemoryGB: 20, Class: planner.Preemptible, Checkpoint: 4},
+	}
+	r := Config{Client: c, Namespace: "default", DeviceClass: "mig.nvidia.com", Image: "busybox", Speedup: 100, Poll: time.Millisecond}
+	var got []Outcome
+	begin := time.Now()
+	if err := r.Run(ctx, jobs, func(o Outcome) { got = append(got, o) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "a" || got[1].ID != "b" || got[0].Restarts != 0 || got[1].Restarts != 1 {
+		t.Fatalf("%+v", got)
+	}
+	// b ran about 6 trace seconds before the eviction, kept the 4 up to its checkpoint, and
+	// ran its remaining 16 after.
+	if ran := got[1].Finished - got[1].Started - got[1].Wait; ran < 20 || ran > 25 {
+		t.Errorf("b ran %.1f trace seconds in all", ran)
+	}
+	if took := time.Since(begin); took > 2*time.Second {
+		t.Errorf("took %v", took)
+	}
+
+	pods, _ := c.CoreV1().Pods("default").List(ctx, metav1.ListOptions{})
+	cms, _ := c.CoreV1().ConfigMaps("default").List(ctx, metav1.ListOptions{})
+	if len(pods.Items)+len(cms.Items) != 0 {
+		t.Errorf("left %d pods and %d config maps", len(pods.Items), len(cms.Items))
+	}
+	if _, err := c.ResourceV1().ResourceClaimTemplates("default").Get(ctx, "migpack-mig.nvidia.com", metav1.GetOptions{}); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestPodsAskMigpackForTheJob(t *testing.T) {
+	c := fake.NewClientset()
+	rn := &run{job: trace.Job{MemoryGB: 40, MinSM: 4, Class: planner.Preemptible, Checkpoint: 600}, index: 3}
+	r := Config{Client: c, Namespace: "default", Image: "busybox", Speedup: 60}
+	if err := r.submit(context.Background(), rn, "t", 0); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.CoreV1().Pods("default").Get(context.Background(), "replay-00003-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := p.Annotations
+	if a[controller.AnnMemory] != "40" || a[controller.AnnMinSM] != "4" || a[controller.AnnClass] != "preemptible" ||
+		a[controller.AnnCheckpoint] != "10" || len(p.Spec.SchedulingGates) != 1 {
+		t.Errorf("%v %v", a, p.Spec.SchedulingGates)
+	}
+}
+
+func TestKeptWork(t *testing.T) {
+	for _, c := range []struct{ progress, every, want float64 }{{9, 4, 8}, {3, 4, 0}, {9, 0, 0}} {
+		if got := keptWork(c.progress, c.every); got != c.want {
+			t.Errorf("keptWork(%v, %v) = %v", c.progress, c.every, got)
+		}
+	}
+}
