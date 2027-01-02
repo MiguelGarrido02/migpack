@@ -109,8 +109,8 @@ func (c *Controller) Reconcile(ctx context.Context, st State) error {
 	var waiting []queued
 	for i := range st.Pods {
 		pod := &st.Pods[i]
-		if !gated(pod) || pod.DeletionTimestamp != nil {
-			continue
+		if !gated(pod) || pod.DeletionTimestamp != nil || len(pod.Spec.SchedulingGates) > 1 {
+			continue // other gates, such as Kueue's admission, go first
 		}
 		q, err := c.queued(pod, claims, now)
 		if err == nil {

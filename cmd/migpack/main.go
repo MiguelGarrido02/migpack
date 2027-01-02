@@ -27,7 +27,8 @@ import (
 
 const usage = `usage:
   migpack submit -memory GB [-class pinned|preemptible|migratable] [-checkpoint 10m]
-                 [-min-sm N] [-tolerate TAINT-KEY]... [-name NAME] [-n NAMESPACE] IMAGE [COMMAND...]
+                 [-min-sm N] [-tolerate TAINT-KEY]... [-queue KUEUE-QUEUE] [-name NAME] [-n NAMESPACE]
+                 IMAGE [COMMAND...]
   migpack status`
 
 func main() {
@@ -51,6 +52,7 @@ func run(args []string) error {
 		checkpoint := fs.Duration("checkpoint", 0, "how often the job checkpoints, for preemptible jobs")
 		minSM := fs.Int("min-sm", 0, "compute slices the job needs at least")
 		name := fs.String("name", "", "job name; generated if empty")
+		queue := fs.String("queue", "", "Kueue LocalQueue to submit through; none by default")
 		deviceClass := fs.String("device-class", "mig.nvidia.com", "device class of MIG instances")
 		var tolerate []corev1.Toleration
 		fs.Func("tolerate", "tolerate taints with this key, as GPU nodes often have; repeatable", func(k string) error {
@@ -77,7 +79,11 @@ func run(args []string) error {
 		if *minSM > 0 {
 			ann[controller.AnnMinSM] = strconv.Itoa(*minSM)
 		}
-		return submit(client, namespace, *name, *deviceClass, ann, tolerate, fs.Args())
+		var labels map[string]string
+		if *queue != "" {
+			labels = map[string]string{"kueue.x-k8s.io/queue-name": *queue}
+		}
+		return submit(client, namespace, *name, *deviceClass, labels, ann, tolerate, fs.Args())
 	case "status":
 		driver := fs.String("driver", "gpu.nvidia.com", "DRA driver that publishes MIG devices")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -110,7 +116,7 @@ func connect(kubeconfig, ns string) (kubernetes.Interface, string, error) {
 
 // submit runs the command as a Job whose pod claims one MIG instance through migpack. A pod
 // that migpack evicts to make room does not count as a failure.
-func submit(client kubernetes.Interface, ns, name, deviceClass string, ann map[string]string, tolerate []corev1.Toleration, command []string) error {
+func submit(client kubernetes.Interface, ns, name, deviceClass string, labels, ann map[string]string, tolerate []corev1.Toleration, command []string) error {
 	ctx := context.Background()
 	tmpl := &resourceapi.ResourceClaimTemplate{
 		ObjectMeta: metav1.ObjectMeta{Name: "migpack", Namespace: ns},
@@ -122,7 +128,7 @@ func submit(client kubernetes.Interface, ns, name, deviceClass string, ann map[s
 		return err
 	}
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: labels},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: ptr.To[int32](3),
 			PodFailurePolicy: &batchv1.PodFailurePolicy{Rules: []batchv1.PodFailurePolicyRule{{

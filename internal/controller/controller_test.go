@@ -292,6 +292,24 @@ func TestReconcileDefragmentsForAStarvingJob(t *testing.T) {
 
 // kube-scheduler undoes an allocation on a node the pod cannot run on, so migpack must not
 // make one: n1 is tainted and n2 is not, and the pods say which they accept.
+// A pod that another gate still holds, such as one Kueue has not admitted, is left alone.
+func TestReconcileWaitsForOtherGates(t *testing.T) {
+	objs := objects("n1", []job{{name: "held", gb: "80", age: time.Second}, {name: "free", gb: "5"}})
+	held := objs[0].(*corev1.Pod)
+	held.Spec.SchedulingGates = append([]corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/admission"}}, held.Spec.SchedulingGates...)
+	c, client := newController(objs...)
+	if err := c.Reconcile(context.Background(), current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	if got := allocated(t, client); got["held"] != "" || got["free"] == "" {
+		t.Fatalf("%v", got)
+	}
+	p, _ := client.CoreV1().Pods("ns").Get(context.Background(), "held", metav1.GetOptions{})
+	if len(p.Spec.SchedulingGates) != 2 {
+		t.Fatalf("gates: %v", p.Spec.SchedulingGates)
+	}
+}
+
 func TestReconcileOnlyUsesNodesThePodAccepts(t *testing.T) {
 	objs := objects("n1", []job{{name: "plain", gb: "80"}, {name: "tolerant", gb: "80"}, {name: "picky", gb: "80"}})
 	objs = append(objs, h100Slice("n2", 1), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n2", Labels: map[string]string{"zone": "b"}}})
