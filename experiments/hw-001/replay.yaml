@@ -1,0 +1,22 @@
+# E5: the workload replayed on the rented H100, in trace seconds. Replay it with -speedup 10 and
+# run the controller with -defrag-after 180s -cooldown 6s, the thresholds below over 10.
+base:
+  cluster: [{model: h100, count: 1}]
+  placement: bestfit
+  workload:
+    synthetic:
+      jobs: 60
+      load: 0.8
+      memoryGB:
+        - {value: 8, weight: 30}
+        - {value: 15, weight: 25}
+        - {value: 20, weight: 20}
+        - {value: 40, weight: 15}
+        - {value: 80, weight: 10}
+      medianDuration: 600
+      sigma: 0.8
+      classes: {pinned: 3, preemptible: 4, migratable: 3}
+      checkpoint: 120
+  costs: {create: 5, destroy: 2, moveGBps: 8, restart: 60}
+  defrag: {after: 1800, maxMoves: 2, cooldown: 60}
+seeds: [1]

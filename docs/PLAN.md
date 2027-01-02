@@ -179,7 +179,8 @@ migpack/
 │   ├── trace/                workload generators and trace loaders
 │   ├── metrics/              utilisation, fragmentation and wait-time accounting
 │   ├── controller/           reconciler, inventory, e2e tests           (Phase 3)
-│   └── probe/                NVML experiments                           (Phase 4)
+│   ├── probe/                NVML experiments                           (Phase 4)
+│   └── replay/               a trace replayed on a cluster: migpack replay (Phase 4)
 ├── configs/                  example clusters and policy configurations (Phase 1)
 ├── experiments/              one folder per experiment: config, README, summary (Phase 1)
 ├── traces/                   download scripts; the data is never committed (Phase 1)
@@ -325,8 +326,9 @@ commit and the metrics (§11). Plots are generated from those files, never by ha
 
 ## 10. Hardware validation protocol (Phase 4)
 
-Prepared in advance: `cmd/migpack-probe` is written and dry-run against go-nvml's mocks, so
-the paid session only executes.
+Prepared in advance: `cmd/migpack-probe` is written and dry-run against go-nvml's mocks, and
+`migpack replay` on kind, so the paid session only executes. The runbook is
+[experiments/hw-001](../experiments/hw-001/README.md).
 
 Before paying, confirm that the provider lets you enable MIG: root on bare metal, or a VM
 with the GPU passed through.
@@ -370,7 +372,9 @@ keeps billing.
   instance while others run. Flex-MIG reports 100–120 s for a full reconfiguration through
   mig-manager, which is a different operation.
 - **Migration across MIG instances.** From driver 580, `cuda-checkpoint` moves processes
-  between whole GPUs; between MIG instances is undocumented.
+  between whole GPUs. On MIG it cannot checkpoint yet: NVIDIA says support is coming
+  ([NVIDIA/cuda-checkpoint#42](https://github.com/NVIDIA/cuda-checkpoint/issues/42)). Until
+  it ships, `migratable` jobs are moved as `preemptible` ones; E4 checks the current driver.
 - **Workload realism.** No public trace records MIG memory requests. Conclusions hold only as
   far as the mapping assumptions do, which is why each is documented and swept.
 - **The ecosystem moves.** NVIDIA could ship smarter placement in its own driver. Keeping
