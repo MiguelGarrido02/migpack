@@ -33,8 +33,10 @@ func (c *Controller) Run(ctx context.Context, resync time.Duration) error {
 			return err
 		}
 	}
+	ctx, cancel := context.WithCancel(ctx)
 	f.Start(ctx.Done())
 	defer f.Shutdown()
+	defer cancel() // first: Shutdown waits for the informers to stop, even on a panic
 	for typ, ok := range f.WaitForCacheSync(ctx.Done()) {
 		if !ok {
 			return fmt.Errorf("cache for %v did not sync", typ)
