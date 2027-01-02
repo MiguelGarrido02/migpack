@@ -5,6 +5,8 @@ Everything here was dry-run before paying: `migpack-probe` against NVIDIA's NVML
 `migpack replay` on kind, `e4.sh` with stubbed tools. The session only executes. Cap: €50,
 at most six hours. Outputs go to `out/` and are committed as they are.
 
+Work from `migpack/experiments/hw-001/` on the host.
+
 ## Provider
 
 Container clouds (RunPod, Vast.ai) cannot enable MIG. Of the VM clouds, prices seen 2027-01-02:
@@ -32,6 +34,7 @@ survive a reboot. Powered-off instances may still bill: delete, never stop.
 ## First five minutes, or stop
 
 ```sh
+cd ~/migpack/experiments/hw-001 && mkdir -p out
 nvidia-smi --query-gpu=name,driver_version,mig.mode.current --format=csv
 nvidia-smi -q | grep -i -A1 virtualization      # Pass-Through or None; vGPU means stop
 sudo systemctl stop dcgm-exporter nvidia-dcgm 2>/dev/null; nvidia-smi --query-compute-apps=pid --format=csv
@@ -46,14 +49,12 @@ expensive failure, and these commands find it within minutes.
 
 | Step | What | Budget |
 |---|---|---|
-| E1 | `sudo bin/linux-amd64/migpack-probe placements > out/e1-placements.jsonl`; `nvidia-smi mig -lgip` and `-lgipp` into `out/` | 5 min |
+| E1 | `sudo ../../bin/linux-amd64/migpack-probe placements > out/e1-placements.jsonl`; `nvidia-smi mig -lgip` and `-lgipp` into `out/` | 5 min |
 | E4 | `sudo ./e4.sh > out/e4.jsonl`, first because its first move answers a yes-or-no question | 5–45 min |
-| E2 | `sudo bin/linux-amd64/migpack-probe reconfig -n 30 > out/e2-steps.jsonl 2> out/e2-summary.jsonl` | 20 min |
+| E2 | `sudo ../../bin/linux-amd64/migpack-probe reconfig -n 30 > out/e2-steps.jsonl 2> out/e2-summary.jsonl` | 20 min |
 | E3 | Reconfiguration under load, below | 30 min |
 | E5 | `sudo ./e5-setup.sh`, then the replay, below | 90 min |
 | Teardown | Below | 10 min |
-
-Paths are from `migpack/` on the host, E4 and E5 from `experiments/hw-001/`.
 
 **E1** says whether `pkg/geometry`'s H100 table holds: `diffs` should be empty. Two public H100
 `-lgipp` outputs already agree with it; NVIDIA's go-nvml mock does not (NVIDIA/go-nvml#229).
@@ -67,8 +68,8 @@ first move fails, record it and go on: `migratable` then falls back to `preempti
 ```sh
 sudo nvidia-smi mig -i 0 -cgi 9:4 -C                  # 3g.40gb at start 4
 CUDA_VISIBLE_DEVICES=$(nvidia-smi -L | grep -o 'MIG-[0-9a-f-]*' | head -1) \
-  python3 experiments/hw-001/load.py 900 > out/e3-load.jsonl &
-sudo bin/linux-amd64/migpack-probe reconfig -n 30 -targets 3g.40gb@0,2g.20gb@0,1g.10gb@2 \
+  python3 load.py 900 > out/e3-load.jsonl &
+sudo ../../bin/linux-amd64/migpack-probe reconfig -n 30 -targets 3g.40gb@0,2g.20gb@0,1g.10gb@2 \
   > out/e3-steps.jsonl 2> out/e3-summary.jsonl
 ```
 
@@ -79,8 +80,8 @@ destroys only what it created; once `load.py` ends, `sudo nvidia-smi mig -i 0 -d
 comes last. After `e5-setup.sh`:
 
 ```sh
-bin/linux-amd64/migpack replay -kubeconfig /etc/rancher/k3s/k3s.yaml -context default \
-  -trace experiments/hw-001/e5.csv -speedup 10 > out/e5-replay.jsonl 2> out/e5-summary.json
+../../bin/linux-amd64/migpack replay -kubeconfig /etc/rancher/k3s/k3s.yaml -context default \
+  -trace e5.csv -speedup 10 > out/e5-replay.jsonl 2> out/e5-summary.json
 ```
 
 About 20 minutes. Then, on the laptop, set `costs.create` and `costs.destroy` in
