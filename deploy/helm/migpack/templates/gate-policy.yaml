@@ -10,6 +10,8 @@ spec:
   matchConditions:
     - name: asks-for-gpu-memory
       expression: 'has(object.metadata.annotations) && "migpack.io/memory" in object.metadata.annotations'
+    - name: not-bound # a bound pod cannot be gated
+      expression: '!has(object.spec.nodeName) || object.spec.nodeName == ""'
   failurePolicy: Fail
   reinvocationPolicy: IfNeeded
   mutations:
