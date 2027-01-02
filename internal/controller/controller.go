@@ -150,6 +150,9 @@ func (c *Controller) Reconcile(ctx context.Context, st State) error {
 			queue = append(queue, q)
 		case inv.gpus[d.at.GPU].model.Fits(cluster[d.at.GPU].State, d.at.Profile, d.at.Start):
 			errs = append(errs, c.allocate(ctx, cluster, q, d, st.Classes))
+		case now.Sub(c.lastDefrag) >= c.Cooldown && held(cluster[d.at.GPU], owners[d.at.GPU], inv.mask(d)):
+			c.note(key(q.pod), "target "+t+" is still held by a pod that is not leaving; dropping it")
+			errs = append(errs, c.drop(ctx, q.pod))
 		}
 	}
 
@@ -262,6 +265,9 @@ func (c *Controller) snapshot(inv *inventory, st State, now time.Time) (planner.
 					in.Class, in.MemoryGB = r.Class, r.MemoryGB
 				}
 				in.Busy = pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil
+				if metav1.GetControllerOf(pod) == nil {
+					in.Class = planner.Pinned // nothing would recreate it
+				}
 				in.Moves = c.moves[owner(pod)]
 				in.Lost = lost(pod, now)
 			}
@@ -423,7 +429,6 @@ func (c *Controller) defrag(ctx context.Context, inv *inventory, pod *corev1.Pod
 	c.Log.Info("making room", "pod", key(pod), "target", p.Annotations[AnnTarget], "moves", len(victims), "cost", plan.Cost)
 	var errs []error
 	for _, v := range victims {
-		c.moves[owner(v)]++
 		uid := v.UID
 		err := c.Client.CoreV1().Pods(v.Namespace).EvictV1(ctx, &policyv1.Eviction{
 			ObjectMeta:    metav1.ObjectMeta{Name: v.Name, Namespace: v.Namespace},
@@ -431,9 +436,35 @@ func (c *Controller) defrag(ctx context.Context, inv *inventory, pod *corev1.Pod
 		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("evict %s: %w", key(v), err))
+			continue
 		}
+		c.moves[owner(v)]++
 	}
 	return errors.Join(errs...)
+}
+
+// held tells whether a pod that is not on its way out still uses any of the memory slices in
+// mask, as when a disruption budget blocked an eviction or another allocator took the slices.
+func held(g planner.GPU, owners []*corev1.Pod, mask uint8) bool {
+	for i, p := range owners {
+		in := g.Instances[i]
+		leaving := p == nil || p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+		if !leaving && g.Model.Profiles[in.Profile].Mask(in.Start)&mask != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// drop withdraws the pod's target, so that it queues again.
+func (c *Controller) drop(ctx context.Context, pod *corev1.Pod) error {
+	delete(c.promised, pod.UID)
+	p := pod.DeepCopy()
+	delete(p.Annotations, AnnTarget)
+	if _, err := c.Client.CoreV1().Pods(p.Namespace).Update(ctx, p, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("pod %s: %w", key(pod), err)
+	}
+	return nil
 }
 
 // eligible marks the GPUs on nodes the pod could be scheduled to, by its node selector,

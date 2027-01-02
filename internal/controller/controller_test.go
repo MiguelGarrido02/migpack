@@ -11,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -80,7 +81,8 @@ func objects(node string, jobs []job) []runtime.Object {
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: j.name, Namespace: "ns", UID: uid,
 				CreationTimestamp: metav1.NewTime(t0.Add(-j.age).Add(time.Duration(i) * time.Millisecond)),
-				Annotations:       map[string]string{AnnMemory: j.gb, AnnClass: j.class}},
+				Annotations:       map[string]string{AnnMemory: j.gb, AnnClass: j.class},
+				OwnerReferences:   []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: j.name, UID: "job-" + uid, Controller: ptr.To(true)}}},
 			Spec: corev1.PodSpec{ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To(j.name)}}},
 		}
 		claim := &resourceapi.ResourceClaim{
@@ -267,9 +269,9 @@ func TestReconcileSkipsPodsItCannotPlan(t *testing.T) {
 	}
 }
 
-// Seven preemptible 1g jobs fill the GPU; a whole-GPU job that waited past DefragAfter gets
-// the GPU once they are evicted, and a pinned job is never touched.
-func TestReconcileDefragmentsForAStarvingJob(t *testing.T) {
+// starving fills a GPU with seven 1g jobs, the last one pinned, next to a 40 GB job that has
+// waited past DefragAfter.
+func starving(objs ...runtime.Object) (*Controller, *fake.Clientset) {
 	var jobs []job
 	for i := range 7 {
 		class := "preemptible"
@@ -280,18 +282,31 @@ func TestReconcileDefragmentsForAStarvingJob(t *testing.T) {
 			device: fmt.Sprintf("gpu-0-mig-1g10gb-%d", i)})
 	}
 	big := job{name: "big", gb: "40", age: 10 * time.Minute}
-	c, client := newController(objects("n1", append(jobs, big))...)
+	c, client := newController(append(objects("n1", append(jobs, big)), objs...)...)
 	c.DefragAfter, c.Cooldown = 5*time.Minute, time.Minute
 	c.Defrag = planner.Defrag{MaxMoves: 1, Evict: true, Costs: planner.Costs{Restart: 60}}
+	return c, client
+}
+
+// evictions lists the pods the controller has tried to evict.
+func evictions(client *fake.Clientset) []string {
+	var out []string
+	for _, a := range client.Actions() {
+		if a.GetSubresource() == "eviction" {
+			out = append(out, a.(k8stesting.CreateAction).GetObject().(interface{ GetName() string }).GetName())
+		}
+	}
+	return out
+}
+
+// A whole-GPU job that waited gets the GPU once the preemptible jobs are evicted, and a pinned
+// job is never touched.
+func TestReconcileDefragmentsForAStarvingJob(t *testing.T) {
+	c, client := starving()
 	if err := c.Reconcile(context.Background(), current(t, client)); err != nil {
 		t.Fatal(err)
 	}
-	var evicted []string
-	for _, a := range client.Actions() {
-		if a.GetSubresource() == "eviction" {
-			evicted = append(evicted, a.(k8stesting.CreateAction).GetObject().(interface{ GetName() string }).GetName())
-		}
-	}
+	evicted := evictions(client)
 	slices.Sort(evicted)
 	if fmt.Sprint(evicted) != "[s0 s1 s2 s3]" {
 		t.Fatalf("evicted %v", evicted)
@@ -384,5 +399,56 @@ func TestReconcileOnlyUsesNodesThePodAccepts(t *testing.T) {
 	}
 	if !strings.Contains(c.noted["ns/picky"], "no node") {
 		t.Errorf("%v", c.noted)
+	}
+}
+
+// Nothing would recreate a pod without an owner, so L3 never evicts one.
+func TestReconcileDefragmentKeepsPodsWithoutOwners(t *testing.T) {
+	c, client := starving()
+	for _, p := range current(t, client).Pods {
+		p.OwnerReferences = nil
+		if err := client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), &p, "ns"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.Reconcile(context.Background(), current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	if e := evictions(client); len(e) > 0 {
+		t.Errorf("evicted %v", e)
+	}
+}
+
+// When a disruption budget blocks the evictions, the target is not promised for ever: after the
+// cooldown the pod queues again, and the jobs that did not move may be tried again.
+func TestReconcileDropsATargetThatStaysHeld(t *testing.T) {
+	c, client := starving()
+	blocked := true
+	client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() == "eviction" && blocked {
+			return true, nil, apierrors.NewTooManyRequests("the disruption budget allows none", 0)
+		}
+		return false, nil, nil
+	})
+	ctx := context.Background()
+	if err := c.Reconcile(ctx, current(t, client)); err == nil {
+		t.Fatal("blocked evictions not reported")
+	}
+	c.Now = func() time.Time { return t0.Add(time.Minute) }
+	if err := c.Reconcile(ctx, current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range current(t, client).Pods {
+		if p.Name == "big" && p.Annotations[AnnTarget] != "" {
+			t.Fatalf("target kept: %v", p.Annotations)
+		}
+	}
+	blocked = false
+	n := len(evictions(client))
+	if err := c.Reconcile(ctx, current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	if e := evictions(client)[n:]; len(e) != 4 {
+		t.Errorf("evicted %v on the retry", e)
 	}
 }
