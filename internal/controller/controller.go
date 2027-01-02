@@ -92,9 +92,11 @@ func (c *Controller) Reconcile(ctx context.Context, st State) error {
 	c.init()
 	now := c.Now()
 	inv, warnings := newInventory(st.Slices, c.Driver)
+	problem := ""
 	if slices.Sort(warnings); len(warnings) > 0 {
-		c.note("inventory", fmt.Sprintf("skipping %d published devices, such as %s", len(warnings), warnings[0]))
+		problem = fmt.Sprintf("skipping %d published devices, GPUs or pools, such as %s", len(warnings), warnings[0])
 	}
+	c.note("inventory", problem)
 	slices.SortFunc(st.Claims, func(a, b resourceapi.ResourceClaim) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
@@ -241,7 +243,7 @@ func (c *Controller) snapshot(inv *inventory, st State, now time.Time) (planner.
 			results, consumer = []string{a.device}, a.pod
 		}
 		for _, k := range results {
-			d := inv.devices[k]
+			d := cmp.Or(inv.devices[k], inv.others[k])
 			if d == nil {
 				continue
 			}

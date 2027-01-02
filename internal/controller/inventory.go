@@ -32,7 +32,8 @@ type gpu struct {
 // inventory maps a driver's published MIG devices onto the planner's GPUs and placements.
 type inventory struct {
 	gpus    []gpu
-	devices map[string]*device
+	devices map[string]*device // the MIG devices migpack allocates
+	others  map[string]*device // other devices that take a GPU's memory slices, such as the whole GPU
 	at      map[planner.Placement]*device
 }
 
@@ -40,88 +41,139 @@ var memorySlice = regexp.MustCompile(`(?i)memory.?slice.?(\d+)$`)
 
 // newInventory reads the MIG placements in a driver's ResourceSlices. A physical GPU is a
 // counter set of a pool; a placement is the run of memory-slice counters a device consumes.
-// Devices that do not describe a placement the GPU's geometry allows are skipped and reported.
+// A pool counts once its newest generation is fully published, and a GPU once it publishes every
+// placement of a known geometry; a device of another type that consumes memory slices, such as
+// the whole GPU, holds the placement with the same slices. Anything else is skipped and reported.
 func newInventory(resourceSlices []resourceapi.ResourceSlice, driver string) (*inventory, []string) {
-	generation := map[string]int64{}
-	for _, s := range resourceSlices {
-		if s.Spec.Driver == driver {
-			generation[s.Spec.Pool.Name] = max(generation[s.Spec.Pool.Name], s.Spec.Pool.Generation)
+	latest := map[string][]*resourceapi.ResourceSlice{}
+	for i := range resourceSlices {
+		s := &resourceSlices[i]
+		if s.Spec.Driver != driver {
+			continue
+		}
+		switch ss := latest[s.Spec.Pool.Name]; {
+		case len(ss) == 0 || s.Spec.Pool.Generation > ss[0].Spec.Pool.Generation:
+			latest[s.Spec.Pool.Name] = []*resourceapi.ResourceSlice{s}
+		case s.Spec.Pool.Generation == ss[0].Spec.Pool.Generation:
+			latest[s.Spec.Pool.Name] = append(ss, s)
 		}
 	}
 	type published struct {
 		d       *device
-		gpu     string
-		profile string
+		profile string // empty if the device is not a MIG instance
 		mem     []int
 	}
-	var found []published
+	var warnings []string
+	found := map[string][]published{}
 	profiles := map[string]map[string]bool{}
 	nodes := map[string]string{}
-	for _, s := range resourceSlices {
-		if s.Spec.Driver != driver || s.Spec.NodeName == nil || s.Spec.Pool.Generation < generation[s.Spec.Pool.Name] {
+	for _, pool := range slices.Sorted(maps.Keys(latest)) {
+		ss := latest[pool]
+		if n := ss[0].Spec.Pool.ResourceSliceCount; int64(len(ss)) != n {
+			warnings = append(warnings, fmt.Sprintf("%s: %d of %d slices published", pool, len(ss), n))
 			continue
 		}
-		for _, d := range s.Spec.Devices {
-			if attribute(d.Attributes, driver, "type") != "mig" || len(d.ConsumesCounters) != 1 {
+		for _, s := range ss {
+			if s.Spec.NodeName == nil {
 				continue
 			}
-			c := d.ConsumesCounters[0]
-			var mem []int
-			for name := range c.Counters {
-				if m := memorySlice.FindStringSubmatch(name); m != nil {
-					i, _ := strconv.Atoi(m[1])
-					mem = append(mem, i)
+			for _, d := range s.Spec.Devices {
+				if len(d.ConsumesCounters) != 1 {
+					continue
 				}
+				c := d.ConsumesCounters[0]
+				var mem []int
+				for name := range c.Counters {
+					if m := memorySlice.FindStringSubmatch(name); m != nil {
+						i, _ := strconv.Atoi(m[1])
+						mem = append(mem, i)
+					}
+				}
+				slices.Sort(mem)
+				id := pool + "/" + c.CounterSet
+				p := ""
+				if attribute(d.Attributes, driver, "type") == "mig" {
+					p = attribute(d.Attributes, driver, "profile")
+					if profiles[id] == nil {
+						profiles[id] = map[string]bool{}
+					}
+					profiles[id][p] = true
+				} else if len(mem) == 0 {
+					continue
+				}
+				nodes[id] = *s.Spec.NodeName
+				found[id] = append(found[id], published{&device{driver: driver, pool: pool, name: d.Name, node: *s.Spec.NodeName}, p, mem})
 			}
-			slices.Sort(mem)
-			id := s.Spec.Pool.Name + "/" + c.CounterSet
-			p := attribute(d.Attributes, driver, "profile")
-			if profiles[id] == nil {
-				profiles[id] = map[string]bool{}
-			}
-			nodes[id] = *s.Spec.NodeName
-			profiles[id][p] = true
-			found = append(found, published{&device{driver: driver, pool: s.Spec.Pool.Name, name: d.Name, node: *s.Spec.NodeName}, id, p, mem})
 		}
 	}
 
-	inv := &inventory{devices: map[string]*device{}, at: map[planner.Placement]*device{}}
-	var warnings []string
-	index := map[string]int{}
+	inv := &inventory{devices: map[string]*device{}, others: map[string]*device{}, at: map[planner.Placement]*device{}}
 	for _, id := range slices.Sorted(maps.Keys(profiles)) {
 		m := modelFor(profiles[id])
 		if m == nil {
 			warnings = append(warnings, fmt.Sprintf("%s: no known MIG geometry offers %v", id, slices.Sorted(maps.Keys(profiles[id]))))
 			continue
 		}
-		index[id] = len(inv.gpus)
+		g := len(inv.gpus)
+		at := map[planner.Placement]*device{}
+		var others []*device
+		usable := true
+		for _, f := range found[id] {
+			p, ok := placement(m, f.profile, f.mem)
+			p.GPU = g
+			switch {
+			case !ok && f.profile == "":
+				warnings = append(warnings, fmt.Sprintf("%s: %s takes memory slices %v, which no %s placement does", id, f.d.name, f.mem, m.Name))
+				usable = false
+			case !ok:
+				warnings = append(warnings, fmt.Sprintf("%s: %s is not a valid %s placement", id, f.d.name, f.profile))
+			case f.profile == "":
+				f.d.at = p
+				others = append(others, f.d)
+			case at[p] != nil:
+				warnings = append(warnings, fmt.Sprintf("%s: %s and %s are the same placement", id, at[p].name, f.d.name))
+			default:
+				f.d.at = p
+				at[p] = f.d
+			}
+		}
+		n := 0
+		for _, pr := range m.Profiles {
+			n += len(pr.Starts)
+		}
+		if len(at) < n {
+			warnings = append(warnings, fmt.Sprintf("%s: publishes %d of the %d %s placements", id, len(at), n, m.Name))
+			continue
+		}
+		if !usable {
+			continue
+		}
 		inv.gpus = append(inv.gpus, gpu{id, nodes[id], m})
-	}
-	for _, f := range found {
-		g, ok := index[f.gpu]
-		if !ok {
-			continue
+		for p, d := range at {
+			inv.devices[d.key()] = d
+			inv.at[p] = d
 		}
-		m := inv.gpus[g].model
-		p, _ := m.Profile(f.profile)
-		at := planner.Placement{GPU: g, Profile: p, Start: -1}
-		if len(f.mem) > 0 {
-			at.Start = f.mem[0]
+		for _, d := range others {
+			inv.others[d.key()] = d
 		}
-		pr := m.Profiles[p]
-		if len(f.mem) != pr.MemSlices || !slices.Contains(pr.Starts, at.Start) || f.mem[len(f.mem)-1] != at.Start+pr.MemSlices-1 {
-			warnings = append(warnings, fmt.Sprintf("%s: %s is not a valid %s placement", f.gpu, f.d.name, f.profile))
-			continue
-		}
-		if inv.at[at] != nil {
-			warnings = append(warnings, fmt.Sprintf("%s: %s and %s are the same placement", f.gpu, inv.at[at].name, f.d.name))
-			continue
-		}
-		f.d.at = at
-		inv.devices[f.d.key()] = f.d
-		inv.at[at] = f.d
 	}
 	return inv, warnings
+}
+
+// placement is where a device with these memory slices sits. A device that is not a MIG
+// instance (no profile) takes the profile with the same slices and the most compute.
+func placement(m *geometry.Model, profile string, mem []int) (planner.Placement, bool) {
+	at := planner.Placement{Profile: -1}
+	if len(mem) == 0 || mem[len(mem)-1] != mem[0]+len(mem)-1 {
+		return at, false
+	}
+	at.Start = mem[0]
+	for i, pr := range m.Profiles {
+		if (profile == "" || pr.Name == profile) && pr.MemSlices == len(mem) && slices.Contains(pr.Starts, at.Start) {
+			at.Profile = i
+		}
+	}
+	return at, at.Profile >= 0
 }
 
 // modelFor picks the first geometry that offers every profile a GPU publishes.

@@ -153,10 +153,50 @@ func TestInventorySkipsPlacementsTheHardwareLacks(t *testing.T) {
 	if d == nil || d.at.GPU != 1 || d.at.Start != 4 || inv.gpus[1].model.Profiles[d.at.Profile].Name != "3g.40gb" || d.node != "n1" {
 		t.Errorf("%+v", d)
 	}
-	old := h100Slice("n1", 1)
-	old.Spec.Pool.Generation = -1
-	if inv, _ := newInventory([]resourceapi.ResourceSlice{*old, *h100Slice("n2", 1)}, driver); len(inv.gpus) != 1 {
-		t.Error("stale pool generation not ignored")
+
+	// A pool being republished counts once its newest generation is complete.
+	old, half := h100Slice("n1", 2), h100Slice("n1", 1)
+	half.Name, half.Spec.Pool.Generation = "n1-new", 1
+	if inv, _ := newInventory([]resourceapi.ResourceSlice{*old, *half}, driver); len(inv.gpus) != 1 {
+		t.Errorf("%d gpus: older generation not ignored", len(inv.gpus))
+	}
+	half.Spec.Pool.ResourceSliceCount = 2
+	if inv, w := newInventory([]resourceapi.ResourceSlice{*old, *half}, driver); len(inv.gpus) != 0 || !slices.Contains(w, "n1: 1 of 2 slices published") {
+		t.Errorf("%d gpus from an incomplete pool: %q", len(inv.gpus), w)
+	}
+
+	// The planner may pick any placement of the geometry, so a GPU that lacks one is skipped.
+	partial := h100Slice("n1", 2)
+	partial.Spec.Devices = slices.DeleteFunc(partial.Spec.Devices, func(d resourceapi.Device) bool { return d.Name == "gpu-0-mig-7g80gb-0" })
+	if inv, w := newInventory([]resourceapi.ResourceSlice{*partial}, driver); len(inv.gpus) != 1 || inv.gpus[0].id != "n1/gpu-1" ||
+		!slices.Contains(w, "n1/gpu-0: publishes 17 of the 18 h100 placements") {
+		t.Errorf("%+v %q", inv.gpus, w)
+	}
+}
+
+// The whole GPU shares the MIG devices' counters: once kube-scheduler allocates it, the GPU is full.
+func TestReconcileCountsTheWholeGPU(t *testing.T) {
+	objs := objects("n1", []job{{name: "mig", gb: "5"}})
+	counters := map[string]resourceapi.Counter{}
+	for i := range 8 {
+		counters[fmt.Sprintf("memory-slice-%d", i)] = resourceapi.Counter{Value: *resource.NewQuantity(1, resource.DecimalSI)}
+	}
+	for _, o := range objs {
+		if s, ok := o.(*resourceapi.ResourceSlice); ok {
+			s.Spec.Devices = append(s.Spec.Devices, resourceapi.Device{Name: "gpu-0",
+				Attributes:       map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{"type": {StringValue: ptr.To("gpu")}},
+				ConsumesCounters: []resourceapi.DeviceCounterConsumption{{CounterSet: "gpu-0", Counters: counters}}})
+		}
+	}
+	whole := &resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "whole", Namespace: "ns", UID: "claim-whole"},
+		Status: resourceapi.ResourceClaimStatus{Allocation: &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{Request: "gpu", Driver: driver, Pool: "n1", Device: "gpu-0"}}}}}}
+	c, client := newController(append(objs, whole)...)
+	if err := c.Reconcile(context.Background(), current(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	if got := allocated(t, client); got["mig"] != "" {
+		t.Errorf("placed on a GPU that is allocated whole: %v", got)
 	}
 }
 
