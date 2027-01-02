@@ -95,7 +95,7 @@ func (c Config) build() (cluster, error) {
 	cl.replan.ReserveAfter = c.ReserveAfter
 	k := c.Costs
 	for _, v := range []float64{k.Create, k.Destroy, k.MoveGBps, k.Restart, c.ReserveAfter} {
-		if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		if v < 0 || !finite(v) {
 			return cl, errors.New("costs and thresholds must be finite and non-negative")
 		}
 	}
@@ -251,6 +251,9 @@ func simulate(cfg Config, jobs []trace.Job, check func(*engine)) (Result, error)
 		if i > 0 && j.Arrival < jobs[i-1].Arrival {
 			return Result{}, errors.New("jobs must be sorted by arrival")
 		}
+		if !finite(j.Arrival) || !finite(j.Duration) || !finite(j.MemoryGB) || j.Duration < 0 || j.MemoryGB < 0 {
+			return Result{}, fmt.Errorf("job %s: arrival, duration and memory must be finite, duration and memory not negative", j.ID)
+		}
 		e.jobs[i] = job{Job: j}
 		e.push(event{t: j.Arrival, kind: arrive, job: i})
 	}
@@ -264,6 +267,9 @@ func simulate(cfg Config, jobs []trace.Job, check func(*engine)) (Result, error)
 
 	for len(e.ev) > 0 {
 		t := e.ev[0].t
+		if !finite(t) {
+			return Result{}, errors.New("simulated time overflowed")
+		}
 		e.advance(t)
 		for len(e.ev) > 0 && e.ev[0].t == t {
 			e.handle(heap.Pop(&e.ev).(event))
@@ -276,6 +282,8 @@ func simulate(cfg Config, jobs []trace.Job, check func(*engine)) (Result, error)
 	}
 	return e.result(), nil
 }
+
+func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
 
 func (e *engine) advance(t float64) {
 	if dt := min(t, e.end) - min(e.now, e.end); dt > 0 {

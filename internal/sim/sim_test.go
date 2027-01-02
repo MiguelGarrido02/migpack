@@ -78,6 +78,27 @@ func TestRejectsUnsortedJobs(t *testing.T) {
 	}
 }
 
+// NaN times used to stop the event loop from advancing, so Run never returned.
+func TestRejectsNonFiniteTimes(t *testing.T) {
+	bad := [][]trace.Job{
+		{{ID: "a", Arrival: math.NaN(), Duration: 1, MemoryGB: 1}},
+		{{ID: "a", Duration: math.NaN(), MemoryGB: 1}},
+		{{ID: "a", Duration: math.Inf(1), MemoryGB: 1}},
+		{{ID: "a", Duration: -1, MemoryGB: 1}},
+		{{ID: "a", Duration: 1, MemoryGB: math.NaN()}},
+	}
+	for _, jobs := range bad {
+		if _, err := Run(h100s(1), jobs); err == nil {
+			t.Errorf("accepted %+v", jobs[0])
+		}
+	}
+	cfg := h100s(1)
+	cfg.Costs = Costs{Create: math.MaxFloat64, Destroy: math.MaxFloat64}
+	if _, err := Run(cfg, []trace.Job{{ID: "a", Duration: 1, MemoryGB: 1}}); err == nil {
+		t.Error("accepted a run whose clock overflows")
+	}
+}
+
 func TestConfigValidation(t *testing.T) {
 	bad := []Config{
 		{},

@@ -139,6 +139,9 @@ func (s Synthetic) Generate(rng *rand.Rand, capacityGB float64) ([]Job, error) {
 	}
 	meanDur := s.Median * math.Exp(s.Sigma*s.Sigma/2)
 	rate := s.Load * capacityGB / (meanMem * meanDur)
+	if !(rate > 0) || math.IsInf(rate, 0) {
+		return nil, fmt.Errorf("synthetic workload: load, memoryGB, medianDuration and sigma give an arrival rate of %v", rate)
+	}
 	jobs := make([]Job, s.Jobs)
 	t := 0.0
 	for i := range jobs {
